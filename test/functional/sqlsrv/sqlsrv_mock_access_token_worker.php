@@ -159,9 +159,9 @@ $first = connectWithToken($server, $tokenA);
 $second = connectWithToken($server, $tokenA);
 if ($first !== null && $second !== null) {
     sqlsrv_close($first);
-    $failed = sqlsrv_connect("127.0.0.1,0", [
+    $failedServer = preg_replace('/,\d+$/', ',0', $server);
+    $failed = sqlsrv_connect($failedServer, [
         "AccessToken" => $tokenA,
-        "TrustServerCertificate" => true,
         "ConnectionPooling" => true,
         "LoginTimeout" => 1,
     ]);

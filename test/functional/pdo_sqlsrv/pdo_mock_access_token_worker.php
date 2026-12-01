@@ -151,9 +151,10 @@ $first = connectWithToken($server, $tokenA);
 $second = connectWithToken($server, $tokenA);
 if ($first !== null && $second !== null) {
     $first = null;
+    $failedServer = preg_replace('/,\d+$/', ',0', $server);
     try {
         $failed = new PDO(
-            "sqlsrv:server=127.0.0.1,0;TrustServerCertificate=1;ConnectionPooling=1;LoginTimeout=1;AccessToken=$tokenA"
+            "sqlsrv:server=$failedServer;ConnectionPooling=1;LoginTimeout=1;AccessToken=$tokenA"
         );
         echo "FAIL: Expected connection to port zero to fail\n";
         $failed = null;
