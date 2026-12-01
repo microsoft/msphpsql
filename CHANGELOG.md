@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Changed
+- Both drivers retain access-token buffers for pooled connections until the pooled ODBC environment is released. Long-running workers that use many distinct tokens will retain more memory. Connection options and pool matching are unchanged.
+
 ## 5.14.0 - 2026-11-20
 
 ### Removed

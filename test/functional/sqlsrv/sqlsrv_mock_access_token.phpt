@@ -74,4 +74,5 @@ PASS: Same token reuses pooled connection (SPID %d)
 PASS: Different tokens use different connections (SPIDs %d vs %d)
 PASS: Custom APP with different tokens use different connections (SPIDs %d vs %d)
 PASS: Custom APP value preserved: MyCustomApp
+PASS: Closing one shared-token handle preserves the other
 Done.

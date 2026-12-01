@@ -1007,14 +1007,16 @@ class sqlsrv_context {
         this->driver_ = driver;
     }
 
-    void invalidate( void )
+    SQLRETURN invalidate( void )
     {
+        SQLRETURN result = SQL_SUCCESS;
         if( handle_ != SQL_NULL_HANDLE ) {
-            ::SQLFreeHandle( handle_type_, handle_ );
+            result = ::SQLFreeHandle( handle_type_, handle_ );
 
 			last_error_.reset();
         }
         handle_ = SQL_NULL_HANDLE;
+        return result;
     }
 
     bool valid( void )
@@ -1067,8 +1069,7 @@ extern HashTable* g_encodings;                    // encodings supported by this
 
 void core_sqlsrv_minit( _Outptr_ sqlsrv_context** henv_cp, _Inout_ sqlsrv_context** henv_ncp, _In_ error_callback err, _In_z_ const char* driver_func );
 void core_sqlsrv_mshutdown( _Inout_ sqlsrv_context& henv_cp, _Inout_ sqlsrv_context& henv_ncp );
-void core_sqlsrv_init_token_cache();
-void core_sqlsrv_cleanup_token_cache();
+void core_sqlsrv_cleanup_token_cache(SQLHENV environment);
 
 // FNV-1a 64-bit hash used by both the token cache and APP pool-key generation.
 inline uint64_t core_sqlsrv_hash_fnv1a_64(const char* data, size_t len)
@@ -1150,7 +1151,9 @@ struct sqlsrv_conn : public sqlsrv_context {
     ODBC_DRIVER driver_version;         // version of ODBC driver
     bool batch_error_continue;          // opt-in to continue past mid-batch SQLMoreResults errors
 
-    ACCESSTOKEN* azure_ad_access_token;  // non-owning; managed by token cache
+    SQLHENV token_pool;  // null when the DBC owns its token
+    bool token_connected;
+    ACCESSTOKEN* azure_ad_access_token;
 
     // initialize with default values
     sqlsrv_conn( _In_ SQLHANDLE h, _In_ error_callback e, _In_opt_ void* drv, _In_ SQLSRV_ENCODING encoding ) :
@@ -1160,6 +1163,8 @@ struct sqlsrv_conn : public sqlsrv_context {
         driver_version = ODBC_DRIVER::VER_UNKNOWN;
         batch_error_continue = false;
         azure_ad_access_token = nullptr;
+        token_pool = SQL_NULL_HENV;
+        token_connected = false;
     }
 
     // sqlsrv_conn has no destructor since its allocated using placement new, which requires that the destructor be

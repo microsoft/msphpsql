@@ -155,4 +155,14 @@ if ($conn6 !== null) {
     echo "FAIL: Could not connect for APP_NAME test\n";
 }
 
+$first = connectWithToken($server, $tokenA);
+$second = connectWithToken($server, $tokenA);
+if ($first !== null && $second !== null) {
+    sqlsrv_close($first);
+    if (queryScalar($second, "SELECT USER_NAME()") === $name1a) {
+        echo "PASS: Closing one shared-token handle preserves the other\n";
+    }
+    sqlsrv_close($second);
+}
+
 echo "Done.\n";

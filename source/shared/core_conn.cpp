@@ -90,81 +90,37 @@ bool core_search_odbc_driver_unix(_In_ ODBC_DRIVER driver);
 // point, the driver's pointer would dangle, causing a use-after-free if
 // idle connection recovery fires.
 //
-// This cache ensures pointer stability: the same token content always
+// Within a pool, the same token content always
 // resolves to the same ACCESSTOKEN allocation.  Tokens are allocated
 // with malloc (not emalloc) so they survive across PHP requests.  A
-// time-based TTL removes entries that have not been used by any
-// connection for TOKEN_CACHE_TTL_SECONDS, which must exceed the DM's
-// CPTimeout to guarantee the physical connection has been closed before
-// the memory is reclaimed.
+// pooled token belongs to the SQL_CP_ONE_PER_HENV environment: closing
+// a logical handle or observing CPTimeout does not prove retirement.
+// Non-pooled connections own their token until SQLFreeHandle succeeds.
 // ----------------------------------------------------------------
 
 namespace {
 
 struct TokenCacheEntry {
     ACCESSTOKEN* token;      // persistently allocated (malloc), UCS-2 expanded
-    char* raw_content;       // copy of the original token string for exact comparison
-    size_t raw_len;          // length of raw_content
+    SQLHENV environment;
     uint64_t hash;           // FNV-1a 64-bit hash for fast rejection
-    time_t last_used;        // updated on each disconnect
+    size_t handles;
+    bool returned_to_pool;
     TokenCacheEntry* next;
 };
 
 static TokenCacheEntry* s_token_cache = nullptr;
-static time_t s_token_cache_ttl = 120; // default floor; updated by token_cache_init_ttl()
 static std::mutex s_token_cache_mutex;
 
-// Minimum TTL floor (seconds).  Even if CPTimeout is very small, we keep
-// tokens alive for at least this long to account for in-flight recoveries.
-static const time_t TOKEN_CACHE_TTL_FLOOR = 120;
-
-static void token_cache_free_entry(TokenCacheEntry* e)
+static void free_access_token(ACCESSTOKEN* token)
 {
-    core_sqlsrv_secure_zero(e->token->data, e->token->dataSize);
-    free(e->token);
-    core_sqlsrv_secure_zero(e->raw_content, e->raw_len);
-    free(e->raw_content);
-    free(e);
+    core_sqlsrv_secure_zero(token->data, token->dataSize);
+    free(token);
 }
 
-// Remove entries whose last_used is older than the TTL.
-// Caller must hold s_token_cache_mutex.
-static void token_cache_cleanup_expired()
+static ACCESSTOKEN* allocate_access_token(const char* raw_str, size_t raw_len)
 {
-    time_t now = time(nullptr);
-    TokenCacheEntry** pp = &s_token_cache;
-    while (*pp) {
-        if (now - (*pp)->last_used > s_token_cache_ttl) {
-            TokenCacheEntry* expired = *pp;
-            *pp = expired->next;
-            token_cache_free_entry(expired);
-        } else {
-            pp = &(*pp)->next;
-        }
-    }
-}
-
-// Look up or create a cached ACCESSTOKEN for the given raw token string.
-// The returned pointer is owned by the cache — callers must not free it.
-static ACCESSTOKEN* token_cache_get(const char* raw_str, size_t raw_len)
-{
-    std::lock_guard<std::mutex> lock(s_token_cache_mutex);
-
-    // Expire stale entries on each lookup
-    token_cache_cleanup_expired();
-
-    uint64_t h = core_sqlsrv_hash_fnv1a_64(raw_str, raw_len);
-
-    // Search for an existing entry with matching content
-    for (TokenCacheEntry* e = s_token_cache; e; e = e->next) {
-        if (e->hash == h && e->raw_len == raw_len &&
-            memcmp(e->raw_content, raw_str, raw_len) == 0) {
-            e->last_used = time(nullptr);
-            return e->token;
-        }
-    }
-
-    // Not found — allocate a new persistent entry
+    if (raw_len > UINT_MAX / 2 || raw_len > (SIZE_MAX - sizeof(ACCESSTOKEN)) / 2) return nullptr;
     size_t data_size = raw_len * 2;  // UCS-2 expansion
     ACCESSTOKEN* tok = static_cast<ACCESSTOKEN*>(malloc(sizeof(ACCESSTOKEN) + data_size));
     if (!tok) return nullptr;
@@ -174,105 +130,89 @@ static ACCESSTOKEN* token_cache_get(const char* raw_str, size_t raw_len)
         tok->data[i * 2 + 1] = 0;
     }
 
-    char* raw_copy = static_cast<char*>(malloc(raw_len));
-    if (!raw_copy) { free(tok); return nullptr; }
-    memcpy(raw_copy, raw_str, raw_len);
+    return tok;
+}
 
+static ACCESSTOKEN* token_cache_get(SQLHENV environment, const char* raw_str, size_t raw_len)
+{
+    if (!environment) return allocate_access_token(raw_str, raw_len);
+
+    std::lock_guard<std::mutex> lock(s_token_cache_mutex);
+    uint64_t h = core_sqlsrv_hash_fnv1a_64(raw_str, raw_len);
+    for (TokenCacheEntry* e = s_token_cache; e; e = e->next) {
+        if (e->environment != environment || e->hash != h || e->token->dataSize / 2 != raw_len) continue;
+        size_t i = 0;
+        while (i < raw_len && e->token->data[2 * i] == static_cast<unsigned char>(raw_str[i])) ++i;
+        if (i == raw_len) {
+            ++e->handles;
+            return e->token;
+        }
+    }
+
+    ACCESSTOKEN* tok = allocate_access_token(raw_str, raw_len);
+    if (!tok) return nullptr;
     TokenCacheEntry* entry = static_cast<TokenCacheEntry*>(malloc(sizeof(TokenCacheEntry)));
-    if (!entry) { free(tok); free(raw_copy); return nullptr; }
+    if (!entry) { free_access_token(tok); return nullptr; }
     entry->token = tok;
-    entry->raw_content = raw_copy;
-    entry->raw_len = raw_len;
+    entry->environment = environment;
     entry->hash = h;
-    entry->last_used = time(nullptr);
+    entry->handles = 1;
+    entry->returned_to_pool = false;
     entry->next = s_token_cache;
     s_token_cache = entry;
 
     return tok;
 }
 
-// Update the last_used timestamp for the cache entry holding this token.
-// Called from core_sqlsrv_close() after SQLDisconnect so the TTL countdown
-// restarts from the moment the connection is returned to the DM pool.
-static void token_cache_touch(ACCESSTOKEN* tok)
+static void release_access_token(sqlsrv_conn* conn)
 {
-    if (!tok) return;
-    std::lock_guard<std::mutex> lock(s_token_cache_mutex);
-    time_t now = time(nullptr);
-    for (TokenCacheEntry* e = s_token_cache; e; e = e->next) {
-        if (e->token == tok) {
-            e->last_used = now;
-            return;
-        }
-    }
-}
-
-// Destroy all cache entries. Called from core_sqlsrv_mshutdown.
-static void token_cache_destroy_all()
-{
-    std::lock_guard<std::mutex> lock(s_token_cache_mutex);
-    TokenCacheEntry* e = s_token_cache;
-    while (e) {
-        TokenCacheEntry* next = e->next;
-        token_cache_free_entry(e);
-        e = next;
-    }
-    s_token_cache = nullptr;
-}
-
-// Read CPTimeout for each known ODBC driver from ODBCINST.INI / registry,
-// take the maximum, and set the token cache TTL to 2x that value (with
-// a floor).  This ensures tokens outlive any pooled physical connection.
-// On Windows we read the registry directly (ODBCINST.INI data lives
-// under HKLM\SOFTWARE\ODBC\ODBCINST.INI) to avoid pulling in
-// odbccp32.lib's transitive CRT dependencies.
-// On other platforms we use SQLGetPrivateProfileString from libodbcinst.
-static void token_cache_init_ttl()
-{
-    time_t max_cp = 0;
-    const int drivers[] = { 13, 17, 18 };
-    for (int ver : drivers) {
-        char section[64];
-        snprintf(section, sizeof(section), ODBC_DRIVER_NAME, ver);
-        char buf[32] = {'\0'};
-#ifdef _WIN32
-        char regPath[256];
-        snprintf(regPath, sizeof(regPath),
-                 "SOFTWARE\\ODBC\\ODBCINST.INI\\%s", section);
-        HKEY hKey;
-        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, regPath, 0,
-                          KEY_READ, &hKey) == ERROR_SUCCESS) {
-            DWORD size = sizeof(buf);
-            LONG ret = RegQueryValueExA(hKey, "CPTimeout", NULL, NULL,
-                                        reinterpret_cast<LPBYTE>(buf), &size);
-            RegCloseKey(hKey);
-            if (ret != ERROR_SUCCESS) {
-                buf[0] = '\0';
+    if (!conn->azure_ad_access_token) return;
+    if (!conn->token_pool) {
+        free_access_token(conn->azure_ad_access_token);
+    } else {
+        std::lock_guard<std::mutex> lock(s_token_cache_mutex);
+        for (TokenCacheEntry** link = &s_token_cache; *link; link = &(*link)->next) {
+            TokenCacheEntry* entry = *link;
+            if (entry->token != conn->azure_ad_access_token) continue;
+            entry->returned_to_pool |= conn->token_connected;
+            if (--entry->handles == 0 && !entry->returned_to_pool) {
+                // Every attempt failed before establishing a pooled connection.
+                *link = entry->next;
+                free_access_token(entry->token);
+                free(entry);
             }
+            break;
         }
-#else
-        SQLGetPrivateProfileString(section, "CPTimeout", "0",
-                                   buf, sizeof(buf), "ODBCINST.INI");
-#endif
-        time_t val = static_cast<time_t>(atol(buf));
-        if (val > max_cp) max_cp = val;
     }
-    // TTL = 2 * CPTimeout, but at least TOKEN_CACHE_TTL_FLOOR
-    time_t ttl = max_cp * 2;
-    if (ttl < TOKEN_CACHE_TTL_FLOOR) ttl = TOKEN_CACHE_TTL_FLOOR;
-    s_token_cache_ttl = ttl;
+    conn->azure_ad_access_token = nullptr;
+}
+
+static void free_connection_handle(sqlsrv_conn* conn)
+{
+    if (!conn) return;
+    if (!SQL_SUCCEEDED(conn->invalidate())) {
+        LOG(SEV_ERROR, "Failed to free ODBC connection handle.");
+        return;
+    }
+    release_access_token(conn);
 }
 
 } // anonymous namespace
 
-void core_sqlsrv_init_token_cache()
+void core_sqlsrv_cleanup_token_cache(SQLHENV environment)
 {
-    token_cache_init_ttl();
-}
-
-void core_sqlsrv_cleanup_token_cache()
-{
-    token_cache_destroy_all();
+    std::lock_guard<std::mutex> lock(s_token_cache_mutex);
+    TokenCacheEntry** link = &s_token_cache;
+    while (*link) {
+        TokenCacheEntry* entry = *link;
+        if (entry->environment == environment) {
+            *link = entry->next;
+            free_access_token(entry->token);
+            free(entry);
+        } else {
+            link = &entry->next;
+        }
+    }
 }
 
 // core_sqlsrv_connect
@@ -347,6 +287,7 @@ sqlsrv_conn* core_sqlsrv_connect( _In_ sqlsrv_context& henv_cp, _In_ sqlsrv_cont
     SQLHANDLE temp_conn_h;
     core::SQLAllocHandle( SQL_HANDLE_DBC, *henv, &temp_conn_h );
     conn = conn_factory( temp_conn_h, err, driver );
+    conn->token_pool = is_pooled ? henv->handle() : SQL_NULL_HENV;
     conn->set_func( driver_func );
 
     build_connection_string_and_set_conn_attr( conn, server, uid, pwd, options_ht, valid_conn_opts, driver, conn_str );
@@ -446,25 +387,25 @@ sqlsrv_conn* core_sqlsrv_connect( _In_ sqlsrv_context& henv_cp, _In_ sqlsrv_cont
     }
     catch( std::bad_alloc& ) {
         conn_str.clear();
-        conn->invalidate();
+        free_connection_handle(conn);
         DIE( "C++ memory allocation failure building the connection string." );
     }
     catch( std::out_of_range const& ex ) {
         conn_str.clear();
         LOG( SEV_ERROR, "C++ exception returned: %1!s!", ex.what() );
-        conn->invalidate();
+        free_connection_handle(conn);
         throw;
     }
     catch( std::length_error const& ex ) {
         conn_str.clear();
         LOG( SEV_ERROR, "C++ exception returned: %1!s!", ex.what() );
-        conn->invalidate();
+        free_connection_handle(conn);
         throw;
     }
     catch( core::CoreException&  ) {
-        conn->ce_option.akv_reset();
+        if (conn) conn->ce_option.akv_reset();
         conn_str.clear();
-        conn->invalidate();
+        free_connection_handle(conn);
         throw;
     }
 
@@ -534,6 +475,10 @@ SQLRETURN core_odbc_connect( _Inout_ sqlsrv_conn* conn, _Inout_ std::string& con
     (void)is_pooled;  // only used on non-Windows platforms
     r = SQLDriverConnectW( conn->handle(), NULL, wconn_string, static_cast<SQLSMALLINT>( wconn_len ), NULL, 0, &output_conn_size, SQL_DRIVER_NOPROMPT );
 #endif // !_WIN32
+
+    if (SQL_SUCCEEDED(r) && conn->azure_ad_access_token) {
+        conn->token_connected = true;
+    }
 
     // clear the connection string from memory
     memset( wconn_string, 0, wconn_len * sizeof( SQLWCHAR )); // wconn_len is the number of characters, not bytes
@@ -638,16 +583,6 @@ void core_sqlsrv_close( _Inout_opt_ sqlsrv_conn* conn )
         LOG( SEV_ERROR, "Transaction rollback failed when closing the connection." );
     }
 
-    // Touch the token cache BEFORE SQLDisconnect.  SQLDisconnect returns
-    // the physical connection to the DM pool, and in a ZTS build the DM
-    // may immediately hand it to another thread whose token_cache_get()
-    // could run cleanup.  Touching first ensures the entry's timestamp is
-    // current before the connection re-enters the pool.
-    if (conn->azure_ad_access_token) {
-        token_cache_touch(conn->azure_ad_access_token);
-        conn->azure_ad_access_token = nullptr;
-    }
-
     // disconnect from the server
     SQLRETURN r = SQLDisconnect( conn->handle() );
     if( !SQL_SUCCEEDED( r )) {
@@ -655,7 +590,7 @@ void core_sqlsrv_close( _Inout_opt_ sqlsrv_conn* conn )
     }
 
     // free the connection handle
-    conn->invalidate();
+    free_connection_handle(conn);
 
     sqlsrv_free( conn );
 }
@@ -1415,17 +1350,11 @@ void access_token_set_func::func( _In_ connection_option const* /*option*/, _In_
     //
     // See https://docs.microsoft.com/sql/connect/odbc/using-azure-active-directory#authenticating-with-an-access-token
 
-    // Retrieve a persistent ACCESSTOKEN from the cache.  The cache ensures
-    // that the same raw token always returns the same pointer, so the ODBC
-    // driver's internal pFedAuthToken remains valid even after this PHP
-    // connection is closed and the physical connection sits in the DM pool.
-    ACCESSTOKEN* pAccToken = token_cache_get(value_str, value_len);
+    // Record ownership before setting the attribute: a failed open tears
+    // down the DBC through the same release path as a successful close.
+    ACCESSTOKEN* pAccToken = token_cache_get(conn->token_pool, value_str, value_len);
     SQLSRV_ASSERT(pAccToken != NULL, "Failed to allocate access token in cache.");
 
-    core::SQLSetConnectAttr(conn, SQL_COPT_SS_ACCESS_TOKEN, reinterpret_cast<SQLPOINTER>(pAccToken), SQL_IS_POINTER);
-
-    // Store a non-owning reference.  The token cache manages the memory
-    // lifetime, keeping it alive until TOKEN_CACHE_TTL_SECONDS after the
-    // last connection using this token is closed.
     conn->azure_ad_access_token = pAccToken;
+    core::SQLSetConnectAttr(conn, SQL_COPT_SS_ACCESS_TOKEN, reinterpret_cast<SQLPOINTER>(pAccToken), SQL_IS_POINTER);
 }
