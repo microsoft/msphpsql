@@ -905,6 +905,7 @@ public:
 
 class sqlsrv_context;
 struct sqlsrv_conn;
+struct sqlsrv_token_cache_entry;
 
 // error_callback
 // a driver specific callback for processing errors.
@@ -1154,6 +1155,7 @@ struct sqlsrv_conn : public sqlsrv_context {
     SQLHENV token_pool;  // null when the DBC owns its token
     bool token_connected;
     ACCESSTOKEN* azure_ad_access_token;
+    sqlsrv_token_cache_entry* token_cache_entry;
 
     // initialize with default values
     sqlsrv_conn( _In_ SQLHANDLE h, _In_ error_callback e, _In_opt_ void* drv, _In_ SQLSRV_ENCODING encoding ) :
@@ -1165,6 +1167,7 @@ struct sqlsrv_conn : public sqlsrv_context {
         azure_ad_access_token = nullptr;
         token_pool = SQL_NULL_HENV;
         token_connected = false;
+        token_cache_entry = nullptr;
     }
 
     // sqlsrv_conn has no destructor since its allocated using placement new, which requires that the destructor be

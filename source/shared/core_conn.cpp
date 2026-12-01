@@ -28,8 +28,10 @@
 #endif // _WIN32
 #include <cstddef>
 #include <cinttypes>
+#include <memory>
 #include <mutex>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 #ifndef _WIN32
@@ -93,23 +95,23 @@ bool core_search_odbc_driver_unix(_In_ ODBC_DRIVER driver);
 // Within a pool, the same token content always
 // resolves to the same ACCESSTOKEN allocation.  Tokens are allocated
 // with malloc (not emalloc) so they survive across PHP requests.  A
-// pooled token belongs to the SQL_CP_ONE_PER_HENV environment: closing
-// a logical handle or observing CPTimeout does not prove retirement.
+// pooled token belongs to the SQL_CP_ONE_PER_HENV environment on Windows.
+// unixODBC can share environments and keep their pools after SQLFreeHandle
+// succeeds, so Unix pooled tokens must survive until process exit.
 // Non-pooled connections own their token until SQLFreeHandle succeeds.
 // ----------------------------------------------------------------
 
-namespace {
-
-struct TokenCacheEntry {
+struct sqlsrv_token_cache_entry {
     ACCESSTOKEN* token;      // persistently allocated (malloc), UCS-2 expanded
-    SQLHENV environment;
     uint64_t hash;           // FNV-1a 64-bit hash for fast rejection
     size_t handles;
     bool returned_to_pool;
-    TokenCacheEntry* next;
 };
 
-static TokenCacheEntry* s_token_cache = nullptr;
+namespace {
+
+using TokenCache = std::unordered_multimap<uint64_t, sqlsrv_token_cache_entry>;
+static std::unordered_map<SQLHENV, TokenCache> s_token_cache;
 static std::mutex s_token_cache_mutex;
 
 static void free_access_token(ACCESSTOKEN* token)
@@ -133,35 +135,35 @@ static ACCESSTOKEN* allocate_access_token(const char* raw_str, size_t raw_len)
     return tok;
 }
 
-static ACCESSTOKEN* token_cache_get(SQLHENV environment, const char* raw_str, size_t raw_len)
+static ACCESSTOKEN* token_cache_get(sqlsrv_conn* conn, const char* raw_str, size_t raw_len)
 {
-    if (!environment) return allocate_access_token(raw_str, raw_len);
+    if (!conn->token_pool) return allocate_access_token(raw_str, raw_len);
 
     std::lock_guard<std::mutex> lock(s_token_cache_mutex);
+    TokenCache& pool = s_token_cache[conn->token_pool];
     uint64_t h = core_sqlsrv_hash_fnv1a_64(raw_str, raw_len);
-    for (TokenCacheEntry* e = s_token_cache; e; e = e->next) {
-        if (e->environment != environment || e->hash != h || e->token->dataSize / 2 != raw_len) continue;
+    auto matches = pool.equal_range(h);
+    for (auto it = matches.first; it != matches.second; ++it) {
+        sqlsrv_token_cache_entry& entry = it->second;
+        if (entry.token->dataSize / 2 != raw_len) continue;
         size_t i = 0;
-        while (i < raw_len && e->token->data[2 * i] == static_cast<unsigned char>(raw_str[i])) ++i;
+        while (i < raw_len &&
+               static_cast<unsigned char>(entry.token->data[2 * i]) == static_cast<unsigned char>(raw_str[i])) ++i;
         if (i == raw_len) {
-            ++e->handles;
-            return e->token;
+            ++entry.handles;
+            conn->token_cache_entry = &entry;
+            return entry.token;
         }
     }
 
-    ACCESSTOKEN* tok = allocate_access_token(raw_str, raw_len);
+    std::unique_ptr<ACCESSTOKEN, decltype(&free_access_token)> tok(
+        allocate_access_token(raw_str, raw_len), free_access_token);
     if (!tok) return nullptr;
-    TokenCacheEntry* entry = static_cast<TokenCacheEntry*>(malloc(sizeof(TokenCacheEntry)));
-    if (!entry) { free_access_token(tok); return nullptr; }
-    entry->token = tok;
-    entry->environment = environment;
-    entry->hash = h;
-    entry->handles = 1;
-    entry->returned_to_pool = false;
-    entry->next = s_token_cache;
-    s_token_cache = entry;
+    auto entry = pool.emplace(h, sqlsrv_token_cache_entry{tok.get(), h, 1, false});
+    // References to unordered-map elements survive rehashing.
+    conn->token_cache_entry = &entry->second;
 
-    return tok;
+    return tok.release();
 }
 
 static void release_access_token(sqlsrv_conn* conn)
@@ -171,20 +173,22 @@ static void release_access_token(sqlsrv_conn* conn)
         free_access_token(conn->azure_ad_access_token);
     } else {
         std::lock_guard<std::mutex> lock(s_token_cache_mutex);
-        for (TokenCacheEntry** link = &s_token_cache; *link; link = &(*link)->next) {
-            TokenCacheEntry* entry = *link;
-            if (entry->token != conn->azure_ad_access_token) continue;
-            entry->returned_to_pool |= conn->token_connected;
-            if (--entry->handles == 0 && !entry->returned_to_pool) {
-                // Every attempt failed before establishing a pooled connection.
-                *link = entry->next;
+        sqlsrv_token_cache_entry* entry = conn->token_cache_entry;
+        entry->returned_to_pool |= conn->token_connected;
+        if (--entry->handles == 0 && !entry->returned_to_pool) {
+            // Every attempt failed before establishing a pooled connection.
+            TokenCache& pool = s_token_cache.at(conn->token_pool);
+            auto matches = pool.equal_range(entry->hash);
+            for (auto it = matches.first; it != matches.second; ++it) {
+                if (&it->second != entry) continue;
                 free_access_token(entry->token);
-                free(entry);
+                pool.erase(it);
+                break;
             }
-            break;
         }
     }
     conn->azure_ad_access_token = nullptr;
+    conn->token_cache_entry = nullptr;
 }
 
 static void free_connection_handle(sqlsrv_conn* conn)
@@ -201,18 +205,19 @@ static void free_connection_handle(sqlsrv_conn* conn)
 
 void core_sqlsrv_cleanup_token_cache(SQLHENV environment)
 {
+#ifdef _WIN32
     std::lock_guard<std::mutex> lock(s_token_cache_mutex);
-    TokenCacheEntry** link = &s_token_cache;
-    while (*link) {
-        TokenCacheEntry* entry = *link;
-        if (entry->environment == environment) {
-            *link = entry->next;
-            free_access_token(entry->token);
-            free(entry);
-        } else {
-            link = &entry->next;
-        }
+    auto pool = s_token_cache.find(environment);
+    if (pool == s_token_cache.end()) return;
+    for (auto& entry : pool->second) {
+        free_access_token(entry.second.token);
     }
+    s_token_cache.erase(pool);
+#else
+    // unixODBC exposes no reliable notification that a shared pool has retired.
+    // Even successful environment teardown must not invalidate its token pointers.
+    (void)environment;
+#endif
 }
 
 // core_sqlsrv_connect
@@ -1352,7 +1357,7 @@ void access_token_set_func::func( _In_ connection_option const* /*option*/, _In_
 
     // Record ownership before setting the attribute: a failed open tears
     // down the DBC through the same release path as a successful close.
-    ACCESSTOKEN* pAccToken = token_cache_get(conn->token_pool, value_str, value_len);
+    ACCESSTOKEN* pAccToken = token_cache_get(conn, value_str, value_len);
     SQLSRV_ASSERT(pAccToken != NULL, "Failed to allocate access token in cache.");
 
     conn->azure_ad_access_token = pAccToken;
