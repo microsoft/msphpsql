@@ -138,6 +138,30 @@ struct bool_conn_str_func {
     }
 };
 
+struct encrypt_conn_str_func {
+
+    static void func( _In_ connection_option const* option, _In_ zval* value, sqlsrv_conn* conn, _Out_ std::string& conn_str )
+    {
+        if (Z_TYPE_P(value) != IS_STRING) {
+            bool_conn_str_func::func(option, value, conn, conn_str);
+            return;
+        }
+
+        std::string attr(Z_STRVAL_P(value), Z_STRLEN_P(value));
+        transform(attr.begin(), attr.end(), attr.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
+
+        if (attr == "yes" || attr == "no" || attr == "mandatory" || attr == "optional" || attr == "strict") {
+            conn_str_append_func::func(option, value, conn, conn_str);
+        }
+        else if (attr == "true" || attr == "false" || attr == "1" || attr == "0") {
+            bool_conn_str_func::func(option, value, conn, conn_str);
+        }
+        else {
+            THROW_SS_ERROR(conn, SS_SQLSRV_ERROR_INVALID_OPTION, option->sqlsrv_name, NULL);
+        }
+    }
+};
+
 struct int_conn_str_func {
 
     static void func( _In_ connection_option const* option, _In_ zval* value, sqlsrv_conn* /*conn*/, _Out_ std::string& conn_str )
@@ -453,7 +477,7 @@ const connection_option SS_CONN_OPTS[] = {
         ODBCConnOptions::Encrypt,
         sizeof( ODBCConnOptions::Encrypt ),
         CONN_ATTR_MIXED,
-        bool_conn_str_func::func
+        encrypt_conn_str_func::func
     },
     {
         SSConnOptionNames::Failover_Partner,

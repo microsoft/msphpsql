@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Fixed
+- Issue [#1699](https://github.com/microsoft/msphpsql/issues/1699) - SQLSRV preserves the `Encrypt` string modes `strict`, `mandatory`, and `optional` instead of silently disabling encryption. Unknown strings (including empty or embedded-NUL values) now return an error. Existing boolean and numeric handling and the `true`/`false`, `1`/`0`, and `yes`/`no` string forms are retained. ODBC Driver 18 or later is required for the new modes.
+
 ## 5.14.0 - 2026-11-20
 
 ### Removed
