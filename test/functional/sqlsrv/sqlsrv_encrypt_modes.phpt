@@ -33,10 +33,14 @@ require('MsSetup.inc');
 $options = array('Database' => $databaseName, 'UID' => $uid, 'PWD' => $pwd,
     'Driver' => $driver, 'TrustServerCertificate' => true, 'ConnectionPooling' => false);
 
-function encryptionFor($value)
+function encryptionFor($value, $reference = false)
 {
     global $server, $options;
-    $conn = sqlsrv_connect($server, array('Encrypt' => $value) + $options);
+    $encryptOption = array('Encrypt' => $value);
+    if ($reference) {
+        $encryptOption['Encrypt'] = &$value;
+    }
+    $conn = sqlsrv_connect($server, $encryptOption + $options);
     if ($conn === false) {
         die("Connection failed\n");
     }
@@ -55,7 +59,8 @@ function encryptionFor($value)
 }
 
 foreach (array(true, 1, '1', 'true', 'YeS', 'mandatory', 'MaNdAtOrY') as $value) {
-    if (encryptionFor($value) !== 'TRUE') {
+    if (encryptionFor($value) !== 'TRUE'
+        || (is_string($value) && encryptionFor($value, true) !== 'TRUE')) {
         die("Encryption was downgraded\n");
     }
 }
@@ -64,15 +69,18 @@ echo "Required encryption preserved\n";
 // Servers can force encryption even when the client requests no or optional.
 $baseline = encryptionFor('no');
 foreach (array(false, 0, '0', 'false', 'No', 'optional', 'OpTiOnAl') as $value) {
-    if (encryptionFor($value) !== $baseline) {
+    if (encryptionFor($value) !== $baseline
+        || (is_string($value) && encryptionFor($value, true) !== $baseline)) {
         die("Optional encryption changed\n");
     }
 }
 echo "Optional encryption preserved\n";
 
 // Strict requires both TDS 8.0 support and a trusted server certificate.
-foreach (array('strict', 'StRiCt') as $value) {
-    $conn = sqlsrv_connect($server, array('Encrypt' => $value,
+function verifyStrictEncrypt($encryptOption)
+{
+    global $server, $options;
+    $conn = sqlsrv_connect($server, $encryptOption + array(
         'TrustServerCertificate' => false, 'LoginTimeout' => 5) + $options);
     $errors = sqlsrv_errors(SQLSRV_ERR_ERRORS);
     if ($conn !== false) {
@@ -89,6 +97,10 @@ foreach (array('strict', 'StRiCt') as $value) {
     elseif (($errors[0]['SQLSTATE'] ?? '') !== '08001') {
         die("Unexpected strict encryption diagnostic\n");
     }
+}
+foreach (array('strict', 'StRiCt') as $value) {
+    verifyStrictEncrypt(array('Encrypt' => $value));
+    verifyStrictEncrypt(array('Encrypt' => &$value));
 }
 echo "Strict encryption cannot silently downgrade\n";
 ?>

@@ -142,11 +142,14 @@ struct encrypt_conn_str_func {
 
     static void func( _In_ connection_option const* option, _In_ zval* value, sqlsrv_conn* conn, _Out_ std::string& conn_str )
     {
-        if (Z_TYPE_P(value) != IS_STRING) {
+        zval* dereferenced_value = value;
+        ZVAL_DEREF(dereferenced_value);
+        if (Z_TYPE_P(dereferenced_value) != IS_STRING) {
             bool_conn_str_func::func(option, value, conn, conn_str);
             return;
         }
 
+        value = dereferenced_value;
         std::string attr(Z_STRVAL_P(value), Z_STRLEN_P(value));
         transform(attr.begin(), attr.end(), attr.begin(), [](unsigned char c) { return static_cast<char>(::tolower(c)); });
 
