@@ -155,4 +155,39 @@ if ($conn6 !== null) {
     echo "FAIL: Could not connect for APP_NAME test\n";
 }
 
+$first = connectWithToken($server, $tokenA);
+$second = connectWithToken($server, $tokenA);
+if ($first !== null && $second !== null) {
+    sqlsrv_close($first);
+    $failedServer = preg_replace('/,\d+$/', ',0', $server);
+    $failed = sqlsrv_connect($failedServer, [
+        "AccessToken" => $tokenA,
+        "ConnectionPooling" => true,
+        "LoginTimeout" => 1,
+    ]);
+    if ($failed === false) {
+        echo "PASS: Failed open with a shared token is rejected\n";
+    } else {
+        echo "FAIL: Expected connection to port zero to fail\n";
+        sqlsrv_close($failed);
+    }
+    if (queryScalar($second, "SELECT USER_NAME()") === $name1a) {
+        echo "PASS: Closing one shared-token handle preserves the other\n";
+    }
+    sqlsrv_close($second);
+}
+
+$binaryToken = $tokenA . "\x80\xff";
+$binaryFirst = connectWithToken($server, $binaryToken);
+$binarySpid = ($binaryFirst !== null) ? queryScalar($binaryFirst, "SELECT @@SPID") : null;
+if ($binaryFirst !== null) sqlsrv_close($binaryFirst);
+$binarySecond = connectWithToken($server, $binaryToken);
+$binarySpidAgain = ($binarySecond !== null) ? queryScalar($binarySecond, "SELECT @@SPID") : null;
+if ($binarySecond !== null) sqlsrv_close($binarySecond);
+if ($binarySpid !== null && $binarySpid === $binarySpidAgain) {
+    echo "PASS: High-bit token bytes reuse pooled connection\n";
+} else {
+    echo "FAIL: High-bit token bytes did not reuse pooled connection\n";
+}
+
 echo "Done.\n";
