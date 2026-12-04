@@ -746,10 +746,11 @@ jobs:
 
   - script: |
       set -e
+      python3 "$(Build.SourcesDirectory)/test/tools/test_access_token_lifetime.py"
       python3 "$(Build.SourcesDirectory)/test/tools/test_akv_credentials.py" --sanitize
       python3 "$(Build.SourcesDirectory)/test/tools/test_akv_credentials.py" \
         --coverage --build-dir "$(Build.SourcesDirectory)/source/.akv-credentials"
-    displayName: 'Verify native Azure Key Vault credential payloads'
+    displayName: 'Verify native credential buffers and token lifetime'
 
   - script: |
       set -e

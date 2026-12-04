@@ -147,4 +147,37 @@ if ($conn6 !== null) {
     echo "FAIL: Could not connect for APP_NAME test\n";
 }
 
+$first = connectWithToken($server, $tokenA);
+$second = connectWithToken($server, $tokenA);
+if ($first !== null && $second !== null) {
+    $first = null;
+    $failedServer = preg_replace('/,\d+$/', ',0', $server);
+    try {
+        $failed = new PDO(
+            "sqlsrv:server=$failedServer;ConnectionPooling=1;LoginTimeout=1;AccessToken=$tokenA"
+        );
+        echo "FAIL: Expected connection to port zero to fail\n";
+        $failed = null;
+    } catch (PDOException $e) {
+        echo "PASS: Failed open with a shared token is rejected\n";
+    }
+    if (queryScalar($second, "SELECT USER_NAME()") === $name1a) {
+        echo "PASS: Closing one shared-token handle preserves the other\n";
+    }
+    $second = null;
+}
+
+$binaryToken = $tokenA . "\x80\xff";
+$binaryFirst = connectWithToken($server, $binaryToken);
+$binarySpid = ($binaryFirst !== null) ? queryScalar($binaryFirst, "SELECT @@SPID") : null;
+$binaryFirst = null;
+$binarySecond = connectWithToken($server, $binaryToken);
+$binarySpidAgain = ($binarySecond !== null) ? queryScalar($binarySecond, "SELECT @@SPID") : null;
+$binarySecond = null;
+if ($binarySpid !== null && $binarySpid === $binarySpidAgain) {
+    echo "PASS: High-bit token bytes reuse pooled connection\n";
+} else {
+    echo "FAIL: High-bit token bytes did not reuse pooled connection\n";
+}
+
 echo "Done.\n";
