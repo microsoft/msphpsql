@@ -11,7 +11,7 @@ $conn = new PDO("sqlsrv:Server=$server;Database=$databaseName;Encrypt=$encrypt",
 $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $type = 'pdo_1704_stream_ids';
 $proc = 'pdo_1704_stream_count';
-$conn->exec("DROP PROCEDURE IF EXISTS $proc");
+$conn->exec(dropProcSQL($conn, $proc));
 $conn->exec(dropTableTypeSQL($conn, $type));
 $conn->exec("CREATE TYPE $type AS TABLE(id int)");
 $conn->exec("CREATE PROCEDURE $proc @A $type READONLY, @B varbinary(max), @C $type READONLY AS

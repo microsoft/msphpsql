@@ -1542,8 +1542,6 @@ void convert_to_zval( _Inout_ sqlsrv_stmt* stmt, _In_ SQLSRV_PHPTYPE sqlsrv_php_
 	{
 		out_zval = *( static_cast<zval*>( in_val ));
 		stmt->active_stream = out_zval;
-		//addref here because deleting out_zval later will decrement the refcount
-		Z_TRY_ADDREF( out_zval );
 		break;
 	}
     case SQLSRV_PHPTYPE_DATETIME:
