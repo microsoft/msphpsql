@@ -514,6 +514,9 @@ jobs:
   #########################################
   # Process and Publish Results
   #########################################
+  - script: python3 test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
+
   - script: |
       echo "Processing test results..."
       
@@ -816,6 +819,9 @@ jobs:
       echo "Coverage report generated:"
       ls -la $(Build.SourcesDirectory)/coverage.xml
     displayName: 'Collect code coverage'
+
+  - script: python test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
 
   - script: |
       docker logs -t $(host)
@@ -1154,6 +1160,9 @@ jobs:
       set MSSQL_DATABASE_NAME=$(pdo_sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_pdo_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-pdo_sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\pdo_sqlsrv.log
     displayName: 'Run pdo_sqlsrv functional tests'
+
+  - script: python test\tools\test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
 
   - script: |
       cd $(Build.SourcesDirectory)\test\functional\

@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 - Both drivers retain access-token buffers for pooled connections until the pooled ODBC environment is released on Windows, or until process exit on Linux and macOS where unixODBC shared pools can outlive environment handles. Long-running workers that use many distinct tokens will retain more memory. Connection options and pool matching are unchanged.
 
 ### Fixed
+- Issue [#1703](https://github.com/microsoft/msphpsql/issues/1703) - both drivers preserve type and schema metadata when binding empty table-valued parameters, allowing zero-row inputs in stored procedures and non-procedure statements without changing populated TVP handling.
+- Functional-test JUnit reports escape invalid diagnostic characters and quoted test titles so native driver errors remain publishable as test failures.
 - Issue [#1699](https://github.com/microsoft/msphpsql/issues/1699) - SQLSRV preserves the `Encrypt` string modes `strict`, `mandatory`, and `optional` instead of silently disabling encryption. Unknown strings (including empty or embedded-NUL values) now return an error. Existing boolean and numeric handling and the `true`/`false`, `1`/`0`, and `yes`/`no` string forms are retained. ODBC Driver 18 or later is required for the new modes.
 
 ## 5.14.0 - 2026-11-20

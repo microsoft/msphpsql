@@ -385,6 +385,15 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
         ZVAL_DEREF(param_z);
     }
 
+    if (stmt->reset_tvp_bindings) {
+        // Drop nested column descriptors before rebinding a previously populated TVP as empty.
+        SQLRETURN r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+        CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
+            throw core::CoreException();
+        }
+        stmt->reset_tvp_bindings = false;
+    }
+
     sqlsrv_param* param_ptr = stmt->params_container.find_param(param_num, (direction == SQL_PARAM_INPUT));
     try {
         if (declaration != NULL) {
@@ -419,6 +428,10 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
         }
 
         SQLSRV_ASSERT(param_ptr != NULL, "core_sqlsrv_bind_param: param_ptr is null. Something went wrong.");
+
+        if (param_ptr->sql_data_type == SQL_SS_TABLE) {
+            stmt->has_tvp_bindings = true;
+        }
 
         // Refresh declarations when rebinding, including a return to inference or an encoding override.
         if (declaration != NULL || param_ptr->declaration_overridden ||
@@ -540,6 +553,8 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
 
     // close the stream to release the resource
     close_active_stream( stmt );
+
+    stmt->reset_tvp_bindings = stmt->has_tvp_bindings;
 
     if( sql ) {
 
@@ -3341,7 +3356,7 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
         zval *schema_z = zend_hash_get_current_data_ex(inputs_ht, &pos);
         if (schema_z != NULL && Z_TYPE_P(schema_z) == IS_STRING) {
             schema_name = Z_STR_P(schema_z);
-            ZVAL_NEW_STR(&placeholder_z, schema_name);
+            ZVAL_STR_COPY(&placeholder_z, schema_name);
         }
     }
 
@@ -3485,15 +3500,13 @@ void sqlsrv_param_tvp::process_null_param_value(_Inout_ sqlsrv_stmt* stmt)
 
 void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
 {
-    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits, buffer, buffer_length, &strlen_or_indptr);
+    // SQLBindParameter requires UTF-16 TVP names. Set our narrow name through the descriptor instead.
+    bool is_tvp = (sql_data_type == SQL_SS_TABLE);
+    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits,
+        is_tvp ? NULL : buffer, is_tvp ? 0 : buffer_length, &strlen_or_indptr);
 
     // No need to continue if this is one of the constituent columns of the table-valued parameter
     if (sql_data_type != SQL_SS_TABLE) {
-        return;
-    }
-
-    if (num_rows == 0) {
-        // TVP has no data
         return;
     }
 
@@ -3523,6 +3536,11 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
         // Free and reset the placeholder_z
         zend_string_release(Z_STR(placeholder_z));
         ZVAL_UNDEF(&placeholder_z);
+    }
+
+    if (num_rows == 0) {
+        // Empty TVPs need type/schema metadata, but have no columns or rows to bind.
+        return;
     }
 
     // Bind the TVP columns one by one

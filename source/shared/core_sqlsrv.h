@@ -1742,6 +1742,8 @@ struct sqlsrv_stmt : public sqlsrv_context {
     sqlsrv_conn*   conn;                  // Connection that created this statement
 
     bool executed;                        // Whether the statement has been executed yet (used for error messages)
+    bool has_tvp_bindings = false;         // Whether the statement has bound a TVP
+    bool reset_tvp_bindings = false;       // Clear nested ODBC bindings before the next parameter-binding pass
     bool past_fetch_end;                  // Core_sqlsrv_fetch sets this field when the statement goes beyond the last row
     sqlsrv_result_set* current_results;   // Current result set
     SQLULEN cursor_type;                  // Type of cursor for the current result set
