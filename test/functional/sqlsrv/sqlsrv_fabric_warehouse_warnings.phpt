@@ -40,6 +40,7 @@ if ($conn === false) {
 }
 $table = 'dbo.sqlsrv_1701_' . bin2hex(random_bytes(8));
 $created = false;
+$stmt = null;
 function checkDiagnostics()
 {
     $errors = sqlsrv_errors(SQLSRV_ERR_ERRORS);
@@ -91,6 +92,9 @@ try {
     finishStatement($stmt);
     echo "Warehouse statements and result processing succeeded with warnings-as-errors enabled\n";
 } finally {
+    if (is_resource($stmt) && !sqlsrv_free_stmt($stmt)) {
+        echo "Statement cleanup failed\n", print_r(sqlsrv_errors(), true);
+    }
     if ($created) {
         sqlsrv_configure('WarningsReturnAsErrors', false);
         $stmt = sqlsrv_query($conn, "DROP TABLE IF EXISTS $table");
