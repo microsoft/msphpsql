@@ -565,6 +565,9 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
         r = core::SQLExecute( stmt );
     }
 
+    stmt->params_container.data_pending = (r == SQL_NEED_DATA);
+    stmt->params_container.advance_param = true;
+
     // if data is needed (streams were bound) and they should be sent at execute time, then do so now
     if( r == SQL_NEED_DATA && stmt->send_streams_at_exec ) {
         core_sqlsrv_send_stream_packet(stmt, true);
@@ -1267,9 +1270,18 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
             stmt->params_container.clean_up_param_data(true);
         }
     } catch (core::CoreException& e) {
+        SQLRETURN r = SQLCancel(stmt->handle());
+        if (!SQL_SUCCEEDED(r)) {
+            LOG(SEV_ERROR, "Failed to cancel parameter data execution (ODBC return code %d).", r);
+        } else {
+            stmt->executed = false;
+            stmt->past_next_result_end = true;
+        }
+        r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+        if (!SQL_SUCCEEDED(r)) {
+            LOG(SEV_ERROR, "Failed to reset parameter bindings (ODBC return code %d).", r);
+        }
         stmt->free_param_data();
-        SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
-        SQLCancel(stmt->handle());
         throw e;
     }
 
@@ -3779,6 +3791,8 @@ void sqlsrv_param_tvp::send_string_data_in_batches(_Inout_ sqlsrv_stmt* stmt, _I
 void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = false*/)
 {
     current_param = NULL;
+    data_pending = false;
+    advance_param = true;
     remove_params(input_params);
     if (!only_input) {
         remove_params(output_params);
@@ -3825,6 +3839,7 @@ bool sqlsrv_params_container::get_next_parameter(_Inout_ sqlsrv_stmt* stmt)
     if (SQL_SUCCEEDED(r) || r == SQL_NO_DATA) {
         // Done now, reset current_param
         current_param = NULL;
+        data_pending = false;
         return false;
     } else if (r == SQL_NEED_DATA) {
         if (param != NULL) {
@@ -3837,29 +3852,28 @@ bool sqlsrv_params_container::get_next_parameter(_Inout_ sqlsrv_stmt* stmt)
         }
     }
 
+    CHECK_CUSTOM_ERROR(r != SQL_NEED_DATA || current_param == NULL, stmt, SQLSRV_ERROR_INVALID_PARAMETER_DATA_REQUEST) {
+        throw core::CoreException();
+    }
+
     return true;
 }
 
 // The following helper method sends one stream packet at a time, if available
 bool sqlsrv_params_container::send_next_packet(_Inout_ sqlsrv_stmt* stmt)
 {
-    if (current_param == NULL) {
-        // If current_stream is NULL, either this is the first time checking or the previous parameter
-        // is done. In either case, MUST call get_next_parameter() to see if there is any more
-        // parameter requested by ODBC. Otherwise, "Function sequence error" will result, meaning the
-        // ODBC functions are called out of the order required by the ODBC Specification
+    if (!data_pending) {
+        return false;
+    }
+
+    if (advance_param) {
         if (get_next_parameter(stmt) == false) {
             return false;
         }
     }
 
-    // The helper method send_stream_packet() returns false when EOF is reached
-    if (current_param && current_param->send_data_packet(stmt) == false) {
-        // Now that EOF has been reached, reset current_param for next round
-        // Bear in mind that SQLParamData might request the same stream resource again
-        current_param = NULL;
-    }
+    // Retain the context for NULL continuation tokens, even after a TVP row is sent.
+    advance_param = !current_param->send_data_packet(stmt);
 
-    // Returns true regardless such that either get_next_parameter() will be called or next packet will be sent
     return true;
 }

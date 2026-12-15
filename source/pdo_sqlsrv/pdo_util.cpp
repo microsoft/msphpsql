@@ -509,6 +509,10 @@ pdo_error PDO_ERRORS[] = {
         SQLSRV_ERROR_STRING_DECLARATION_UNSUPPORTED,
         { IMSSP, (SQLCHAR*) "Bounded VARCHAR declarations currently support ASCII input only. Use NVARCHAR, VARCHAR(MAX), or automatic sizing for non-ASCII input.", -111, false }
     },
+    {
+        SQLSRV_ERROR_INVALID_PARAMETER_DATA_REQUEST,
+        { IMSSP, (SQLCHAR*) "The ODBC driver returned an invalid parameter data request.", -112, false }
+    },
 
     { UINT_MAX, {} }
 };

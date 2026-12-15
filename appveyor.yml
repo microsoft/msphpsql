@@ -106,6 +106,8 @@ test_script:
     - python %APPVEYOR_BUILD_FOLDER%\test\functional\setup\setup_dbs.py -dbname %SQLSRV_DBNAME%
     - Echo setup test database for PDO_SQLSRV tests - %PDOSQLSRV_DBNAME%
     - python %APPVEYOR_BUILD_FOLDER%\test\functional\setup\setup_dbs.py -dbname %PDOSQLSRV_DBNAME%
+    - php %APPVEYOR_BUILD_FOLDER%\test\tools\run_streaming_regressions.php run-tests.php %APPVEYOR_BUILD_FOLDER%\test\functional\sqlsrv
+    - php %APPVEYOR_BUILD_FOLDER%\test\tools\run_streaming_regressions.php run-tests.php %APPVEYOR_BUILD_FOLDER%\test\functional\pdo_sqlsrv
     # for code coverage - exclude the following files:
     #   core_init.cpp, which primarily consists module initialization and shutdown
     #   core_stream.cpp for pdo_sqlsrv because it is only used by sqlsrv driver

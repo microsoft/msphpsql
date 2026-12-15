@@ -447,6 +447,8 @@ jobs:
       
       # Set TEST_PHP_ARGS
       export TEST_PHP_ARGS="-c $PHP_INI"
+
+      $PHP_BIN -c "$PHP_INI" "$(REPO_ROOT)/test/tools/run_streaming_regressions.php" run-tests.php sqlsrv
       
       # Track test failures and borked tests
       sqlsrv_failed=0
@@ -477,6 +479,8 @@ jobs:
       
       # Update environment for pdo tests
       export MSSQL_DATABASE_NAME='$(macOS_pdo_sqlsrv_db)'
+
+      $PHP_BIN -c "$PHP_INI" "$(REPO_ROOT)/test/tools/run_streaming_regressions.php" run-tests.php pdo_sqlsrv
       
       echo "Running pdo_sqlsrv tests..."
       $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P pdo_sqlsrv/*.phpt --no-color 2>&1 | tee pdo_sqlsrv-macos.log || true
@@ -780,6 +784,27 @@ jobs:
       
       echo "MsSetup.inc files updated"
     displayName: 'Update test configuration files'
+
+  - script: |
+      set -e
+      python3 "$(Build.SourcesDirectory)/test/tools/test_streaming_regression_gate.py"
+      export MSSQL_DATABASE_NAME='$(sqlsrv_db)'
+      php "$(Build.SourcesDirectory)/test/tools/run_streaming_regressions.php" \
+        "$(Build.SourcesDirectory)/test/functional/sqlsrv/run-tests.php" \
+        "$(Build.SourcesDirectory)/test/functional/sqlsrv"
+      export MSSQL_DATABASE_NAME='$(pdo_sqlsrv_db)'
+      php "$(Build.SourcesDirectory)/test/tools/run_streaming_regressions.php" \
+        "$(Build.SourcesDirectory)/test/functional/pdo_sqlsrv/run-tests.php" \
+        "$(Build.SourcesDirectory)/test/functional/pdo_sqlsrv"
+    displayName: 'Require streaming regressions to pass'
+    timeoutInMinutes: 10
+    env:
+      MSSQL_SERVER: $(server)
+      MSSQL_USER: $(sqlUser)
+      MSSQL_PASSWORD: $(pwd)
+      MSSQL_DRIVER_NAME: 'ODBC Driver 18 for SQL Server'
+      TZ: 'Asia/Shanghai'
+      LC_ALL: 'en_US.UTF-8'
 
   - script: |
       cd $(Build.SourcesDirectory)/test/functional/sqlsrv
@@ -1122,6 +1147,26 @@ jobs:
       
       Write-Host "Database setup complete!"
     displayName: 'Set up test databases'
+
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      $env:MSSQL_DATABASE_NAME = '$(sqlsrv_db)'
+      php "$(Build.SourcesDirectory)\test\tools\run_streaming_regressions.php" `
+        "$(Build.SourcesDirectory)\test\functional\sqlsrv\run-tests.php" `
+        "$(Build.SourcesDirectory)\test\functional\sqlsrv"
+      if ($LASTEXITCODE -ne 0) { throw 'Required SQLSRV streaming regressions failed' }
+      $env:MSSQL_DATABASE_NAME = '$(pdo_sqlsrv_db)'
+      php "$(Build.SourcesDirectory)\test\tools\run_streaming_regressions.php" `
+        "$(Build.SourcesDirectory)\test\functional\pdo_sqlsrv\run-tests.php" `
+        "$(Build.SourcesDirectory)\test\functional\pdo_sqlsrv"
+      if ($LASTEXITCODE -ne 0) { throw 'Required PDO_SQLSRV streaming regressions failed' }
+    displayName: 'Require streaming regressions to pass'
+    timeoutInMinutes: 10
+    env:
+      MSSQL_SERVER: '(localdb)\MSSQLLocalDB'
+      MSSQL_USER: $(sqlUser)
+      MSSQL_PASSWORD: $(pwd)
+      MSSQL_DRIVER_NAME: 'ODBC Driver 18 for SQL Server'
 
   - powershell: |
       Write-Host "Installing OpenCppCoverage..."

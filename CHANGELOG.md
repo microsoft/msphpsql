@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 - Both drivers retain access-token buffers for pooled connections until the pooled ODBC environment is released on Windows, or until process exit on Linux and macOS where unixODBC shared pools can outlive environment handles. Long-running workers that use many distinct tokens will retain more memory. Connection options and pool matching are unchanged.
 
 ### Fixed
+- Issue [#1704](https://github.com/microsoft/msphpsql/issues/1704) - Preserve TVP continuation state when `SendStreamParamsAtExec` is disabled, preventing non-terminating manual uploads and out-of-sequence parameter requests. Keep successful completion as `null`, preserve send errors, and cancel failed uploads before releasing parameter buffers. Reset partially sent parameter state after explicit cancellation so prepared statements can be safely re-executed.
 - Issue [#1699](https://github.com/microsoft/msphpsql/issues/1699) - SQLSRV preserves the `Encrypt` string modes `strict`, `mandatory`, and `optional` instead of silently disabling encryption. Unknown strings (including empty or embedded-NUL values) now return an error. Existing boolean and numeric handling and the `true`/`false`, `1`/`0`, and `yes`/`no` string forms are retained. ODBC Driver 18 or later is required for the new modes.
 
 ## 5.14.0 - 2026-11-20

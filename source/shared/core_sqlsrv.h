@@ -1603,8 +1603,10 @@ struct sqlsrv_params_container
     std::map<SQLUSMALLINT, sqlsrv_param*>     output_params;        // map of pointers to the output / inout params with their ordinal positions as keys
 
     sqlsrv_param*                   current_param;                  // Null by default - points to a sqlsrv_param object used for sending stream data
+    bool                            data_pending;
+    bool                            advance_param;
 
-    sqlsrv_params_container() { current_param = NULL; }
+    sqlsrv_params_container() : current_param(NULL), data_pending(false), advance_param(true) {}
     ~sqlsrv_params_container() { params_meta_ae.clear(); clean_up_param_data(); }
 
     sqlsrv_param* find_param(_In_ SQLUSMALLINT param_num, _In_ bool is_input);
@@ -1638,9 +1640,7 @@ struct sqlsrv_params_container
     bool send_next_packet(_Inout_ sqlsrv_stmt* stmt);
     void send_all_packets(_Inout_ sqlsrv_stmt* stmt)
     {
-        while (get_next_parameter(stmt)) {
-            while (current_param->send_data_packet(stmt)) {}
-        }
+        while (send_next_packet(stmt)) {}
     }
 };
 
@@ -2102,6 +2102,7 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_TVP_INPUT_PARAM_ONLY,
     SQLSRV_ERROR_ODBC_DIAGNOSTICS_UNAVAILABLE,
     SQLSRV_ERROR_STRING_DECLARATION_UNSUPPORTED,
+    SQLSRV_ERROR_INVALID_PARAMETER_DATA_REQUEST,
 
     // Driver specific error codes starts from here.
     SQLSRV_ERROR_DRIVER_SPECIFIC = 1000,

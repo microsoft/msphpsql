@@ -1022,6 +1022,10 @@ PHP_FUNCTION( sqlsrv_send_stream_data )
             RETURN_NULL();
         }
 
+        CHECK_CUSTOM_ERROR(!stmt->executed, stmt, SQLSRV_ERROR_STATEMENT_NOT_EXECUTED) {
+            throw core::CoreException();
+        }
+
         // send the next packet
         bool more = core_sqlsrv_send_stream_packet( stmt );
 
@@ -1309,6 +1313,19 @@ PHP_FUNCTION( sqlsrv_cancel )
         SQLRETURN r = SQLCancel( stmt->handle() );
         CHECK_SQL_ERROR_OR_WARNING( r, stmt, NULL ) {
             throw ss::SSException();
+        }
+
+        if (stmt->params_container.data_pending) {
+            stmt->executed = false;
+            stmt->past_next_result_end = true;
+            stmt->params_container.data_pending = false;
+
+            // Release ODBC bindings before discarding partially sent parameter state.
+            r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+            CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
+                throw ss::SSException();
+            }
+            stmt->free_param_data();
         }
 
         RETURN_TRUE;
