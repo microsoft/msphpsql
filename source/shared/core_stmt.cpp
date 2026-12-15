@@ -1349,7 +1349,8 @@ void close_active_stream( _Inout_ sqlsrv_stmt* stmt )
 
     SQLSRV_ASSERT(( stream != NULL ), "close_active_stream: Unknown resource type as our active stream." );
 
-    php_stream_close( stream ); // this will NULL out the active stream in the statement.  We don't check for errors here.
+    // Invalidate the stream without consuming a reference owned by PHP callers.
+    zend_list_close( stream->res );
 
     SQLSRV_ASSERT( Z_TYPE( stmt->active_stream ) == IS_UNDEF, "close_active_stream: Active stream not closed." );
 

@@ -645,6 +645,41 @@ def build_error_response(message):
     return bytes(buf)
 
 
+def build_diagnostic_token(number, severity, message):
+    """Build one INFO or ERROR token, without a result boundary."""
+    body = struct.pack("<IBBH", number, 1, severity, len(_utf16le(message)) // 2)
+    body += _utf16le(message) + b"\x00\x00" + struct.pack("<I", 1)
+    token = TK_INFO if severity <= 10 else TK_ERROR
+    return bytes([token]) + struct.pack("<H", len(body)) + body
+
+
+def register_warning_queries(server):
+    """Register deterministic diagnostic chains for SQLSRV warning-policy tests."""
+    scenarios = {
+        "15806": [(15806, 10)],
+        "24528": [(24528, 10)],
+        "both": [(15806, 10), (24528, 10)],
+        "unknown": [(50000, 10)],
+        "info_unknown": [(15806, 10), (50000, 10)],
+        "unknown_info": [(50000, 10), (24528, 10)],
+        "error_15806": [(15806, 16)],
+        "error_24528": [(24528, 16)],
+        "info_error": [(15806, 10), (50000, 16)],
+        "error_info": [(50000, 16), (24528, 10)],
+    }
+    for name, diagnostics in scenarios.items():
+        response = b"".join(
+            build_diagnostic_token(number, severity, "Warning policy regression")
+            for number, severity in diagnostics
+        )
+        failed = any(severity > 10 for _, severity in diagnostics)
+        response += build_done_token(status=0x0002 if failed else 0)
+        server.register_query(
+            f"SELECT 'sqlsrv_warning_{name}'",
+            lambda connection, sql, response=response: response,
+        )
+
+
 def build_int_result(column_name, value):
     """Build a result set with a single INT column."""
     buf = bytearray()
@@ -1368,6 +1403,10 @@ def main():
     parser.add_argument("--cert", help="PEM certificate file")
     parser.add_argument("--key", help="PEM private key file")
     parser.add_argument(
+        "--no-tls", action="store_true",
+        help="Disable TLS for loopback tests using synthetic SQL credentials",
+    )
+    parser.add_argument(
         "--generate-cert", action="store_true",
         help="Generate self-signed cert if --cert/--key files don't exist",
     )
@@ -1387,6 +1426,10 @@ def main():
         "--session-recovery", action="store_true",
         help="Include session recovery in FeatureExtAck (enables ConnectRetryCount recovery)",
     )
+    parser.add_argument(
+        "--warning-tests", action="store_true",
+        help="Register diagnostic chains for SQLSRV warning-policy regression tests",
+    )
     args = parser.parse_args()
 
     # Configure logging
@@ -1403,17 +1446,19 @@ def main():
     )
 
     # Handle cert generation
-    if args.generate_cert and args.cert and args.key:
+    if not args.no_tls and args.generate_cert and args.cert and args.key:
         if not os.path.exists(args.cert) or not os.path.exists(args.key):
             generate_self_signed_cert(args.cert, args.key)
 
     server = MockTdsServer(
         host=args.host,
         port=args.port,
-        cert_file=args.cert,
-        key_file=args.key,
+        cert_file=None if args.no_tls else args.cert,
+        key_file=None if args.no_tls else args.key,
     )
     server.enable_session_recovery = args.session_recovery
+    if args.warning_tests:
+        register_warning_queries(server)
 
     # Register token-username mappings from CLI
     for mapping in args.map_token:
