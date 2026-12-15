@@ -1318,7 +1318,6 @@ PHP_FUNCTION( sqlsrv_cancel )
         if (stmt->params_container.data_pending) {
             stmt->executed = false;
             stmt->past_next_result_end = true;
-            stmt->params_container.data_pending = false;
 
             // Release ODBC bindings before discarding partially sent parameter state.
             r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);

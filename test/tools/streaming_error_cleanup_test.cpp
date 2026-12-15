@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdlib>
 #include <vector>
 
 #ifndef _Inout_
@@ -12,7 +13,7 @@
 using SQLRETURN = int;
 const int SQL_RESET_PARAMS = 3;
 namespace core {
-    struct CoreException { int diagnostic; };
+    struct CoreException { int diagnostic = 50001; };
 }
 
 static SQLRETURN cancel_result;
@@ -26,7 +27,7 @@ struct test_params_container {
     bool send_next_packet(sqlsrv_stmt*)
     {
         if (fail) {
-            throw core::CoreException{50001};
+            throw core::CoreException();
         }
         return false;
     }
@@ -61,8 +62,37 @@ static SQLRETURN SQLFreeStmt(int, int option)
 
 #include "streaming_cleanup.inc"
 
+using ss_sqlsrv_stmt = sqlsrv_stmt;
+namespace ss {
+    using SSException = core::CoreException;
+}
+static ss_sqlsrv_stmt* current_stmt;
+static void close_active_stream(sqlsrv_stmt*) {}
+#define PHP_FUNCTION(name) bool name()
+#define LOG_FUNCTION(...) ((void)0)
+#define PROCESS_PARAMS(stmt, ...) stmt = current_stmt
+#define CHECK_SQL_ERROR_OR_WARNING(result, ...) if (!SQL_SUCCEEDED(result))
+#define RETURN_TRUE return true
+#define RETURN_FALSE return false
+#define DIE(...) std::abort()
+#include "streaming_cancel.inc"
+
 int main()
 {
+    calls.clear();
+    cancel_result = 0;
+    reset_result = -1;
+    sqlsrv_stmt cancelled;
+    current_stmt = &cancelled;
+    assert(!sqlsrv_cancel());
+    assert(!cancelled.executed);
+    assert(cancelled.params_container.data_pending);
+    assert(calls == std::vector<int>({1, 2}));
+    reset_result = 0;
+    assert(sqlsrv_cancel());
+    assert(!cancelled.params_container.data_pending);
+    assert(calls == std::vector<int>({1, 2, 1, 2, 3}));
+
     for (bool automatic : {false, true}) {
         for (int cancel : {-1, 0, 1}) {
             for (int reset : {-1, 0}) {
