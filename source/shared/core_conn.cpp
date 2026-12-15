@@ -592,6 +592,8 @@ void core_sqlsrv_close( _Inout_opt_ sqlsrv_conn* conn )
     SQLRETURN r = SQLDisconnect( conn->handle() );
     if( !SQL_SUCCEEDED( r )) {
         LOG( SEV_ERROR, "Disconnect failed when closing the connection." );
+    } else {
+        core_sqlsrv_release_retired_bindings(conn->handle());
     }
 
     // free the connection handle

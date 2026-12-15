@@ -1020,6 +1020,13 @@ class sqlsrv_context {
         return result;
     }
 
+    SQLHANDLE detach_handle()
+    {
+        SQLHANDLE handle = handle_;
+        handle_ = SQL_NULL_HANDLE;
+        return handle;
+    }
+
     bool valid( void )
     {
         return handle_ != SQL_NULL_HANDLE;
@@ -1467,6 +1474,18 @@ struct sqlsrv_string_declaration
 };
 
 // *** parameter struct used for SQLBindParameter ***
+struct sqlsrv_param;
+
+// ODBC bindings must survive PHP parameter cleanup, including failed handle release.
+struct sqlsrv_param_binding
+{
+    sqlsrv_param* parameter;
+    SQLLEN indicator;
+    std::vector<unsigned char> bytes;
+
+    sqlsrv_param_binding(sqlsrv_param* value, SQLLEN length) : parameter(value), indicator(length) {}
+};
+
 struct sqlsrv_param
 {
     SQLUSMALLINT    param_pos;      // 0-based - the position in the parameters of the statement
@@ -1486,6 +1505,7 @@ struct sqlsrv_param
     std::size_t     num_bytes_read; // 0 by default - number of bytes processed so far (for an empty PHP stream, an empty string is sent to the server)
     php_stream*     param_stream;   // NULL by default - used to send stream data from an input parameter to the server
     bool            declaration_overridden = false;
+    sqlsrv_param_binding* binding = NULL; // Owned by the statement until ODBC releases its bindings.
 
     sqlsrv_param(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type, _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits) :
         c_data_type(0), buffer(NULL), buffer_length(0), strlen_or_indptr(0), param_pos(param_num), direction(dir), encoding(enc), sql_data_type(sql_type),
@@ -1517,6 +1537,14 @@ struct sqlsrv_param
     virtual void process_object_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
 
     virtual void bind_param(_Inout_ sqlsrv_stmt* stmt);
+    virtual void detach_binding()
+    {
+        if (binding != NULL) {
+            binding->parameter = NULL;
+            binding = NULL;
+        }
+    }
+    void update_binding();
 
     // The following methods are used to supply data to the server via SQLPutData
     virtual void init_data_from_zval(_Inout_ sqlsrv_stmt* stmt);
@@ -1538,7 +1566,7 @@ struct sqlsrv_param_inout : public sqlsrv_param
     }
 
     virtual ~sqlsrv_param_inout() { param_ptr_z = NULL; }
-    virtual void release_data() { param_ptr_z = NULL; }
+    virtual void release_data() { sqlsrv_param::release_data(); }
 
     virtual bool prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z);
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
@@ -1576,6 +1604,13 @@ struct sqlsrv_param_tvp : public sqlsrv_param
     virtual ~sqlsrv_param_tvp() { sqlsrv_param_tvp::release_data(); }
     virtual void release_data();
     virtual void bind_param(_Inout_ sqlsrv_stmt* stmt);
+    virtual void detach_binding()
+    {
+        sqlsrv_param::detach_binding();
+        for (auto& column : tvp_columns) {
+            column.second->detach_binding();
+        }
+    }
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
 
     // The following methods are used to supply data to the server post execution
@@ -1725,6 +1760,11 @@ struct field_meta_data;
 struct sqlsrv_stmt : public sqlsrv_context {
 
     void free_param_data( void );
+    void check_not_retired();
+    void reset_bindings();
+    void clear_bindings();
+    void retire();
+    void release_bound_handle();
     virtual void new_result_set( void );
 
     // free sensitivity classification metadata
@@ -1742,6 +1782,12 @@ struct sqlsrv_stmt : public sqlsrv_context {
     sqlsrv_conn*   conn;                  // Connection that created this statement
 
     bool executed;                        // Whether the statement has been executed yet (used for error messages)
+    bool retired;
+    bool reset_bindings_before_execute;
+    bool tvp_parameter_focus;
+    SQLHANDLE retired_handle;
+    SQLHANDLE binding_connection;
+    std::vector<std::unique_ptr<sqlsrv_param_binding>> bound_parameters;
     bool past_fetch_end;                  // Core_sqlsrv_fetch sets this field when the statement goes beyond the last row
     sqlsrv_result_set* current_results;   // Current result set
     SQLULEN cursor_type;                  // Type of cursor for the current result set
@@ -1780,6 +1826,8 @@ struct sqlsrv_stmt : public sqlsrv_context {
     virtual sqlsrv_phptype sql_type_to_php_type( _In_ SQLINTEGER sql_type, _In_ SQLUINTEGER size, _In_ bool prefer_string_to_stream ) = 0;
 
 };
+
+void core_sqlsrv_release_retired_bindings(SQLHANDLE connection);
 
 // *** field metadata struct ***
 struct field_meta_data {
@@ -2103,6 +2151,7 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_ODBC_DIAGNOSTICS_UNAVAILABLE,
     SQLSRV_ERROR_STRING_DECLARATION_UNSUPPORTED,
     SQLSRV_ERROR_INVALID_PARAMETER_DATA_REQUEST,
+    SQLSRV_ERROR_STATEMENT_RETIRED,
 
     // Driver specific error codes starts from here.
     SQLSRV_ERROR_DRIVER_SPECIFIC = 1000,

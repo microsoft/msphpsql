@@ -258,6 +258,10 @@ sqlsrv_phptype ss_sqlsrv_stmt::sql_type_to_php_type( _In_ SQLINTEGER sql_type, _
     rsrc = process_params<ss_sqlsrv_stmt>( INTERNAL_FUNCTION_PARAM_PASSTHRU, param_spec, calling_func, param_count, ## __VA_ARGS__ );\
     if( rsrc == NULL ) {                                                                                                          \
         RETURN_FALSE;                                                                                                             \
+    }                                                                                                                            \
+    if (rsrc->retired) {                                                                                                          \
+        CHECK_CUSTOM_ERROR(true, rsrc, SQLSRV_ERROR_STATEMENT_RETIRED) {}                                                           \
+        RETURN_FALSE;                                                                                                            \
     }
 
 // sqlsrv_execute( resource $stmt )
@@ -1276,7 +1280,9 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
     catch( core::CoreException& ) {
         stmt->free_param_data();
 
-        SQLFreeStmt( stmt->handle(), SQL_RESET_PARAMS );
+        if (!stmt->retired) {
+            stmt->reset_bindings_before_execute = true;
+        }
         zval_ptr_dtor( stmt->params_z );
         sqlsrv_free( stmt->params_z );
         stmt->params_z = NULL;

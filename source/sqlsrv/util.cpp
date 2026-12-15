@@ -485,6 +485,10 @@ ss_error SS_ERRORS[] = {
         SQLSRV_ERROR_INVALID_PARAMETER_DATA_REQUEST,
         { IMSSP, (SQLCHAR*) "The ODBC driver returned an invalid parameter data request.", -133, false }
     },
+    {
+        SQLSRV_ERROR_STATEMENT_RETIRED,
+        { IMSSP, (SQLCHAR*) "The statement cannot be reused because ODBC parameter cleanup failed. Prepare a new statement.", -134, false }
+    },
 
     // terminate the list of errors/warnings
     { UINT_MAX, {} }
