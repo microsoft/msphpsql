@@ -28,10 +28,7 @@ int sqlsrv_stream_close( _Inout_ php_stream* stream, int /*close_handle*/ )
     sqlsrv_stream* ss = static_cast<sqlsrv_stream*>( stream->abstract );
     SQLSRV_ASSERT( ss != NULL && ss->stmt != NULL, "sqlsrv_stream_close: sqlsrv_stream* ss was null." );
 
-    // free the stream resources in the Zend engine
-    php_stream_free( stream, PHP_STREAM_FREE_RELEASE_STREAM );
-
-    // UNDEF the stream zval and delete our reference count to it.
+    // Clear the non-owning reference before releasing the statement.
     ZVAL_UNDEF( &( ss->stmt->active_stream ) );
 
     // Save stmt_res before freeing ss, then release the statement reference.
