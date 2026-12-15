@@ -1761,7 +1761,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     bool send_streams_at_exec;            // send all stream data right after execution before returning
     zval field_cache;                     // cache for a single row of fields, to allow multiple and out of order retrievals
     zval col_cache;                       // Used by get_field_as_string not to call SQLColAttribute()  after every fetch.
-    zval active_stream;                   // the currently active stream reading data from the database
+    zval active_stream;                   // non-owning reference; the stream keeps the statement alive and clears this on close
     zend_resource* zend_res;              // the zend_resource for this statement (used by streams to prevent premature stmt destruction)
 
     sqlsrv_params_container params_container;       // holds all parameters and references used for SQLBindParameter

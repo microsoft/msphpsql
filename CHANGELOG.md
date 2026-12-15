@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ### Fixed
 - Issue [#1701](https://github.com/microsoft/msphpsql/issues/1701) - SQLSRV no longer treats Fabric Warehouse tracing messages with SQLSTATE `01000` and native codes `15806` or `24528` as errors. Successful statements return normally and the messages remain available as warnings. Other warnings, actual errors, and the default `WarningsReturnAsErrors` setting are unchanged.
+- Issue [#1702](https://github.com/microsoft/msphpsql/issues/1702) - Release SQLSRV statements automatically when their last PHP statement and field-stream references are dropped, avoiding retained results and busy connections. Field streams still remain readable after their statement variable goes out of scope; explicit statement close and result advancement continue to invalidate active streams.
 - Issue [#1699](https://github.com/microsoft/msphpsql/issues/1699) - SQLSRV preserves the `Encrypt` string modes `strict`, `mandatory`, and `optional` instead of silently disabling encryption. Unknown strings (including empty or embedded-NUL values) now return an error. Existing boolean and numeric handling and the `true`/`false`, `1`/`0`, and `yes`/`no` string forms are retained. ODBC Driver 18 or later is required for the new modes.
 
 ## 5.14.0 - 2026-11-20
