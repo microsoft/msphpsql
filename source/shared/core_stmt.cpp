@@ -1270,11 +1270,12 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
             stmt->params_container.clean_up_param_data(true);
         }
     } catch (core::CoreException& e) {
+        // A failed upload must not report completion even if ODBC cannot cancel it.
+        stmt->executed = false;
         SQLRETURN r = SQLCancel(stmt->handle());
         if (!SQL_SUCCEEDED(r)) {
             LOG(SEV_ERROR, "Failed to cancel parameter data execution (ODBC return code %d).", r);
         } else {
-            stmt->executed = false;
             stmt->past_next_result_end = true;
         }
         r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);

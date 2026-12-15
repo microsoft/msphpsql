@@ -787,6 +787,7 @@ jobs:
 
   - script: |
       set -e
+      python3 "$(Build.SourcesDirectory)/test/tools/test_streaming_error_cleanup.py"
       python3 "$(Build.SourcesDirectory)/test/tools/test_streaming_regression_gate.py"
       export MSSQL_DATABASE_NAME='$(sqlsrv_db)'
       php "$(Build.SourcesDirectory)/test/tools/run_streaming_regressions.php" \
