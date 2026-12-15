@@ -164,6 +164,36 @@ class TestErrorResponse(unittest.TestCase):
         self.assertIn("Test error".encode("utf-16-le"), data)
 
 
+class TestWarningQueries(unittest.TestCase):
+    def test_diagnostic_token_layout(self):
+        for number, severity in ((15806, 10), (24528, 10), (24528, 16)):
+            with self.subTest(number=number, severity=severity):
+                token = m.build_diagnostic_token(number, severity, "Tracing")
+                self.assertEqual(token[0], m.TK_INFO if severity <= 10 else m.TK_ERROR)
+                self.assertEqual(struct.unpack_from("<H", token, 1)[0], len(token) - 3)
+                self.assertEqual(struct.unpack_from("<IBB", token, 3), (number, 1, severity))
+                self.assertEqual(struct.unpack_from("<H", token, 9)[0], 7)
+                self.assertEqual(token[11:25], "Tracing".encode("utf-16-le"))
+
+    def test_mixed_records_share_one_result_boundary(self):
+        server = m.MockTdsServer(port=0)
+        m.register_warning_queries(server)
+        for name, numbers in (("both", (15806, 24528)),
+                              ("info_unknown", (15806, 50000)),
+                              ("error_info", (50000, 24528))):
+            with self.subTest(name=name):
+                response = server.query_handlers[f"SELECT 'sqlsrv_warning_{name}'"](None, "")
+                offset = 0
+                for number in numbers:
+                    self.assertIn(response[offset], (m.TK_INFO, m.TK_ERROR))
+                    self.assertEqual(struct.unpack_from("<I", response, offset + 3)[0], number)
+                    offset += 3 + struct.unpack_from("<H", response, offset + 1)[0]
+                self.assertEqual(response[offset], m.TK_DONE)
+                self.assertEqual(len(response) - offset, 13)
+                self.assertEqual(struct.unpack_from("<H", response, offset + 1)[0],
+                                 2 if name == "error_info" else 0)
+
+
 class TestFeatureExtAck(unittest.TestCase):
     def test_fedauth_ack(self):
         data = m.build_feature_ext_ack_fedauth()

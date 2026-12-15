@@ -30,6 +30,25 @@ The macOS job in `azure-pipelines.yml` reuses installed Homebrew formulae withou
 
 After ODBC installation, Colima and SQL Server startup run alongside PHP compilation. The job waits for both, uses bounded SQL connection probes instead of fixed startup sleeps, and prints setup diagnostics even when compilation fails. Both functional suites still run in full. `test/tools/test_macos_ci_setup.py` exercises this coordination and failure handling with mocked tools; actual macOS CI is required to measure runtime savings.
 
+### Fabric Warehouse warning regression coverage
+
+The normal SQLSRV functional suite includes `sqlsrv_mock_warning_policy.phpt`. It uses the existing Python mock TDS server and the installed ODBC driver to check both Warehouse tracing codes, unrelated warnings, and mixed informational/error records without Fabric credentials. This test requires Python but uses synthetic SQL credentials on loopback with TLS disabled, avoiding certificate dependencies and the fixture's TLS platform limitations. Set `MSSQL_DRIVER_NAME` to select an installed ODBC driver explicitly. This simulated coverage complements, but does not replace, validation against the live service.
+
+Before a driver release, run `sqlsrv_fabric_warehouse_warnings.phpt` against a dedicated Warehouse using the extension built from the release sources. Supply `MSSQL_FABRIC_WAREHOUSE_SERVER`, `MSSQL_FABRIC_WAREHOUSE_DATABASE`, and a fresh `MSSQL_FABRIC_WAREHOUSE_ACCESS_TOKEN` through the validation job's secret/environment configuration, never source control or command-line arguments. The token must be an unencoded ASCII Entra access token; the test expands it for ODBC. The principal needs permission to create and drop test tables in `dbo`.
+
+Set `MSSQL_FABRIC_WAREHOUSE_REQUIRED=1` in that job. Missing settings or a missing extension then fail the test run instead of skipping; partially configured runs also fail. With no settings, the test remains optional in ordinary SQL Server CI. For example, from a configured PHP test environment:
+
+```powershell
+$env:MSSQL_FABRIC_WAREHOUSE_REQUIRED = '1'
+$env:REPORT_EXIT_STATUS = '1'
+php run-tests.php --show-diff test\functional\sqlsrv\sqlsrv_fabric_warehouse_warnings.phpt
+if ($LASTEXITCODE -ne 0) { throw 'Required Warehouse regression check failed' }
+```
+
+The live test keeps warnings-as-errors enabled, checks create/insert/read/drop and stored row counts, and consumes subsequent results to catch new service diagnostics before release. It does not require the service to keep emitting any particular tracing code. Run it periodically against the service as well as before release: Fabric or ODBC updates can change diagnostics without a PHP driver source change. A skipped live test is not a successful service validation.
+
+Keep the warning-policy default and SQLSTATE/native-code-specific exceptions intact. Do not ignore every `01000` diagnostic or automatically accept unknown warnings: those can represent application warnings or data-conversion problems. Investigate newly observed records and add a focused regression before changing their classification. These checks reduce recurrence risk; they cannot guarantee that future service changes will never introduce an issue.
+
 ## Get Started
 
 Please follow the [Getting started](https://docs.microsoft.com/sql/connect/php/getting-started-with-the-php-sql-driver) page.

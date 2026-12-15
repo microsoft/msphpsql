@@ -502,6 +502,23 @@ PHP_MINIT_FUNCTION(sqlsrv)
            throw ss::SSException();     
         }
 
+        // Fabric Warehouse statement tracing information
+        error_to_ignore.sqlstate = (SQLCHAR*)"01000";
+        error_to_ignore.native_message = NULL;
+        error_to_ignore.native_code = 15806;
+        error_to_ignore.format = false;
+        if (NULL == zend_hash_next_index_insert_mem( g_ss_warnings_to_ignore_ht, (void*)&error_to_ignore, sizeof(sqlsrv_error_const))) {
+            throw ss::SSException();
+        }
+
+        error_to_ignore.sqlstate = (SQLCHAR*)"01000";
+        error_to_ignore.native_message = NULL;
+        error_to_ignore.native_code = 24528;
+        error_to_ignore.format = false;
+        if (NULL == zend_hash_next_index_insert_mem( g_ss_warnings_to_ignore_ht, (void*)&error_to_ignore, sizeof(sqlsrv_error_const))) {
+            throw ss::SSException();
+        }
+
 		// Full-text search condition contained noise words warning
 		error_to_ignore.sqlstate = (SQLCHAR*)"01000";
 		error_to_ignore.native_message = NULL;
