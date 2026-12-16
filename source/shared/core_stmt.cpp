@@ -385,6 +385,15 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
         ZVAL_DEREF(param_z);
     }
 
+    if (stmt->reset_tvp_bindings) {
+        // Drop nested column descriptors before rebinding a previously populated TVP as empty.
+        SQLRETURN r = SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+        CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
+            throw core::CoreException();
+        }
+        stmt->reset_tvp_bindings = false;
+    }
+
     sqlsrv_param* param_ptr = stmt->params_container.find_param(param_num, (direction == SQL_PARAM_INPUT));
     try {
         if (declaration != NULL) {
@@ -419,6 +428,10 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
         }
 
         SQLSRV_ASSERT(param_ptr != NULL, "core_sqlsrv_bind_param: param_ptr is null. Something went wrong.");
+
+        if (param_ptr->sql_data_type == SQL_SS_TABLE) {
+            stmt->has_tvp_bindings = true;
+        }
 
         // Refresh declarations when rebinding, including a return to inference or an encoding override.
         if (declaration != NULL || param_ptr->declaration_overridden ||
@@ -540,6 +553,8 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
 
     // close the stream to release the resource
     close_active_stream( stmt );
+
+    stmt->reset_tvp_bindings = stmt->has_tvp_bindings;
 
     if( sql ) {
 
@@ -3196,19 +3211,48 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     char*       table_type = ZSTR_VAL(table_type_name);
 
     core::SQLAllocHandle(SQL_HANDLE_STMT, *(stmt->conn), &chstmt);
+    auto free_metadata_stmt = [](SQLHANDLE handle) { ::SQLFreeHandle(SQL_HANDLE_STMT, handle); };
+    std::unique_ptr<void, decltype(free_metadata_stmt)> metadata_stmt(chstmt, free_metadata_stmt);
+
+    auto check_metadata = [&](SQLRETURN result) {
+        CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(result), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
+    };
+
+    // Resolve unqualified names in the caller's default schema, with SQL Server's dbo fallback.
+    // Retain the catalog fallback for procedure calls with a unique non-default table type.
+    SQLCHAR resolved_schema[513] = { 0 }; // A sysname has at most 128 UTF-16 code units.
+    SQLCHAR* schema = schema_name ? reinterpret_cast<SQLCHAR*>(ZSTR_VAL(schema_name)) : NULL;
+    if (schema == NULL) {
+        SQLCHAR query[] = "SELECT SCHEMA_NAME(schema_id) FROM sys.table_types WHERE user_type_id = TYPE_ID(QUOTENAME(?))";
+        SQLLEN name_length = SQL_NTS;
+        SQLLEN schema_length = 0;
+        check_metadata(SQLPrepare(chstmt, query, SQL_NTS));
+        check_metadata(SQLBindParameter(chstmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
+            ZSTR_LEN(table_type_name), 0, table_type, ZSTR_LEN(table_type_name), &name_length));
+        check_metadata(SQLExecute(chstmt));
+        check_metadata(SQLBindCol(chstmt, 1, SQL_C_CHAR, resolved_schema, sizeof(resolved_schema), &schema_length));
+        rc = SQLFetch(chstmt);
+        if (rc != SQL_NO_DATA) {
+            check_metadata(rc);
+            CHECK_CUSTOM_ERROR(schema_length <= 0 || schema_length >= static_cast<SQLLEN>(sizeof(resolved_schema)),
+                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+            schema = resolved_schema;
+        }
+        check_metadata(SQLCloseCursor(chstmt));
+        check_metadata(SQLFreeStmt(chstmt, SQL_UNBIND));
+        check_metadata(SQLFreeStmt(chstmt, SQL_RESET_PARAMS));
+    }
 
     rc = SQLSetStmtAttr(chstmt, SQL_SOPT_SS_NAME_SCOPE, (SQLPOINTER)SQL_SS_NAME_SCOPE_TABLE_TYPE, SQL_IS_UINTEGER);
     CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(rc), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
         throw core::CoreException();
     }
 
-    // Check table type name and see if the schema is specified. Otherwise, assume DBO
-    if (schema_name != NULL) {
-        char* schema = ZSTR_VAL(schema_name);
-        rc = SQLColumns(chstmt, NULL, 0, reinterpret_cast<SQLCHAR*>(schema), SQL_NTS, reinterpret_cast<SQLCHAR*>(table_type), SQL_NTS, NULL, 0);
-    } else {
-        rc = SQLColumns(chstmt, NULL, 0, NULL, SQL_NTS, reinterpret_cast<SQLCHAR*>(table_type), SQL_NTS, NULL, 0);
-    }
+    rc = SQLColumns(chstmt, NULL, 0, schema, SQL_NTS, reinterpret_cast<SQLCHAR*>(table_type), SQL_NTS, NULL, 0);
 
     CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(rc), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
         throw core::CoreException();
@@ -3220,18 +3264,37 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     }
 
     if (rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO) {
-        SQLBindCol(chstmt, 5, SQL_C_SSHORT, &data_type, 0, &cb_data_type);
-        SQLBindCol(chstmt, 7, SQL_C_SLONG, &col_size, 0, &cb_col_size);
-        SQLBindCol(chstmt, 9, SQL_C_SSHORT, &dec_digits, 0, &cb_dec_digits);
+        SQLCHAR returned_schema[513] = { 0 };
+        SQLLEN schema_length = 0;
+        std::string metadata_schema;
+        check_metadata(SQLBindCol(chstmt, 2, SQL_C_CHAR, returned_schema, sizeof(returned_schema), &schema_length));
+        check_metadata(SQLBindCol(chstmt, 5, SQL_C_SSHORT, &data_type, 0, &cb_data_type));
+        check_metadata(SQLBindCol(chstmt, 7, SQL_C_SLONG, &col_size, 0, &cb_col_size));
+        check_metadata(SQLBindCol(chstmt, 9, SQL_C_SSHORT, &dec_digits, 0, &cb_dec_digits));
 
         SQLUSMALLINT pos = 0;
-        while (SQL_SUCCESS == rc) {
+        while (true) {
             rc = SQLFetch(chstmt);
             if (rc == SQL_NO_DATA) {
                 CHECK_CUSTOM_ERROR(tvp_columns.size() == 0, stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
                     throw core::CoreException();
                 }
                 break;
+            }
+            check_metadata(rc);
+            CHECK_CUSTOM_ERROR(schema_length <= 0 || schema_length >= static_cast<SQLLEN>(sizeof(returned_schema)),
+                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+            const char* row_schema = reinterpret_cast<char*>(returned_schema);
+            if (metadata_schema.empty()) {
+                metadata_schema = row_schema;
+                if (Z_TYPE(placeholder_z) == IS_UNDEF) {
+                    ZVAL_STRING(&placeholder_z, row_schema);
+                }
+            }
+            CHECK_CUSTOM_ERROR(metadata_schema != row_schema, stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
             }
 
             sqlsrv_malloc_auto_ptr<sqlsrv_param_tvp> param_ptr;
@@ -3252,8 +3315,7 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
         THROW_CORE_ERROR(stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL);
     }
 
-    SQLCloseCursor(chstmt);
-    SQLFreeHandle(SQL_HANDLE_STMT, chstmt);
+    check_metadata(SQLCloseCursor(chstmt));
 }
 
 void sqlsrv_param_tvp::release_data()
@@ -3303,6 +3365,9 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
         return 0;
     }
 
+    // Empty executions retain their parameters until rebinding resets the ODBC descriptors.
+    release_data();
+
     // This method verifies if the table-valued parameter (i.e. param_z) provided by the user is valid.
     // The number of columns in the given table-valued parameter is returned, which may be zero.
     HashTable* inputs_ht = Z_ARRVAL_P(param_z);
@@ -3342,7 +3407,7 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
         zval *schema_z = zend_hash_get_current_data_ex(inputs_ht, &pos);
         if (schema_z != NULL && Z_TYPE_P(schema_z) == IS_STRING) {
             schema_name = Z_STR_P(schema_z);
-            ZVAL_NEW_STR(&placeholder_z, schema_name);
+            ZVAL_STR_COPY(&placeholder_z, schema_name);
         }
     }
 
@@ -3355,15 +3420,15 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
     param_ptr_z = tvp_data_z;
     HashTable* rows_ht = Z_ARRVAL_P(tvp_data_z);
     this->num_rows = zend_hash_num_elements(rows_ht);
+
+    // Older ODBC drivers also require constituent descriptors for zero-row TVPs.
+    get_tvp_metadata(stmt, tvp_name, schema_name);
     if (this->num_rows == 0) {
         // TVP has no data
         return 0;
     }
 
-    // Given the table type name, get its column meta data next
-    size_t total_num_columns = 0;
-    get_tvp_metadata(stmt, tvp_name, schema_name);
-    total_num_columns = tvp_columns.size();
+    const size_t total_num_columns = tvp_columns.size();
 
     // (1) Is the array empty?
     // (2) Check individual rows and see if their sizes are consistent?
@@ -3486,15 +3551,13 @@ void sqlsrv_param_tvp::process_null_param_value(_Inout_ sqlsrv_stmt* stmt)
 
 void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
 {
-    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits, buffer, buffer_length, &strlen_or_indptr);
+    // SQLBindParameter requires UTF-16 TVP names. Set our narrow name through the descriptor instead.
+    bool is_tvp = (sql_data_type == SQL_SS_TABLE);
+    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits,
+        is_tvp ? NULL : buffer, is_tvp ? 0 : buffer_length, &strlen_or_indptr);
 
     // No need to continue if this is one of the constituent columns of the table-valued parameter
     if (sql_data_type != SQL_SS_TABLE) {
-        return;
-    }
-
-    if (num_rows == 0) {
-        // TVP has no data
         return;
     }
 
@@ -3524,6 +3587,19 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
         // Free and reset the placeholder_z
         zend_string_release(Z_STR(placeholder_z));
         ZVAL_UNDEF(&placeholder_z);
+    }
+
+    if (num_rows == 0) {
+        size_t ordinal = param_pos + 1;
+        core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(ordinal), SQL_IS_INTEGER);
+        for (auto& column : tvp_columns) {
+            sqlsrv_param_tvp* column_param = column.second;
+            column_param->c_data_type = SQL_C_DEFAULT;
+            column_param->strlen_or_indptr = SQL_NULL_DATA;
+            column_param->bind_param(stmt);
+        }
+        core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(0), SQL_IS_INTEGER);
+        return;
     }
 
     // Bind the TVP columns one by one

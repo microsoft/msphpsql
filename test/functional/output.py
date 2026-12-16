@@ -15,6 +15,14 @@ import re
 import argparse
 import xml.sax.saxutils
 
+
+def escape_xml_text(value):
+    # Native diagnostics can contain characters that XML 1.0 forbids.
+    value = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]',
+                   lambda match: '\\u{:04x}'.format(ord(match.group())), value)
+    return xml.sax.saxutils.escape(value, {'"': '&quot;'})
+
+
 # This module appends an entry to the tests list, may include the test title and diff content.
 # Input:    search_pattern - pattern to look for in the line of the log file
 #           line - current line of the log file
@@ -67,8 +75,8 @@ def get_test_entry(search_pattern, line, index, tests_list, get_title = False, d
         test_title = test_line[0:pos1]
         
         # Escape the test title and diff content for XML
-        escaped_title = xml.sax.saxutils.escape(test_title)
-        escaped_diff = xml.sax.saxutils.escape(diff_content)
+        escaped_title = escape_xml_text(test_title)
+        escaped_diff = escape_xml_text(diff_content)
         
         # Create failure entry with diff content in the body
         entry = '\t\t<failure message="Failed in ' + escaped_title + '">'

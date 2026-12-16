@@ -514,6 +514,9 @@ jobs:
   #########################################
   # Process and Publish Results
   #########################################
+  - script: python3 test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
+
   - script: |
       echo "Processing test results..."
       
@@ -816,6 +819,9 @@ jobs:
       echo "Coverage report generated:"
       ls -la $(Build.SourcesDirectory)/coverage.xml
     displayName: 'Collect code coverage'
+
+  - script: python test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
 
   - script: |
       docker logs -t $(host)
@@ -1145,6 +1151,20 @@ jobs:
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\sqlsrv.log
     displayName: 'Run sqlsrv functional tests'
 
+  - powershell: |
+      $env:MSSQL_SERVER = '(localdb)\MSSQLLocalDB'
+      $env:MSSQL_USER = '$(sqlUser)'
+      $env:MSSQL_PASSWORD = '$(pwd)'
+      $env:MSSQL_DATABASE_NAME = '$(sqlsrv_db)'
+      $env:PHPT_EXEC = 'true'
+      & .\test\tools\diagnose_tvp_crash.ps1 `
+        -PhpPath 'C:\tools\php\php.exe' `
+        -TestDirectory '$(Build.SourcesDirectory)\test\functional\sqlsrv' `
+        -WorkDirectory '$(Agent.TempDirectory)\tvp1703-diagnostics'
+    displayName: 'Diagnose empty TVP native crash if present'
+    condition: succeededOrFailed()
+    timeoutInMinutes: 10
+
   - script: |
       set PATH=C:\Program Files\OpenCppCoverage;%PATH%
       cd $(Build.SourcesDirectory)\test\functional\pdo_sqlsrv
@@ -1154,6 +1174,9 @@ jobs:
       set MSSQL_DATABASE_NAME=$(pdo_sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_pdo_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-pdo_sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\pdo_sqlsrv.log
     displayName: 'Run pdo_sqlsrv functional tests'
+
+  - script: python test\tools\test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
 
   - script: |
       cd $(Build.SourcesDirectory)\test\functional\
