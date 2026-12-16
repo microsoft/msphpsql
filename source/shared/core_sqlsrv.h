@@ -1568,6 +1568,8 @@ struct sqlsrv_param_inout : public sqlsrv_param
     // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
     void finalize_output_value();
 
+    // Drops the retained PHP reference once all results are consumed so it cannot keep a cycle alive
+    void release_output_reference();
     // Resize the output string buffer based on its properties and whether it is a numeric type
     void resize_output_string_buffer(_Inout_ zval* param_z, _In_ bool is_numeric_type);
 
@@ -1655,7 +1657,7 @@ struct sqlsrv_params_container
 
     void clean_up_param_data(_In_opt_ bool only_input = false);
     void finalize_output_parameters();
-
+    void release_output_references();
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);
     bool send_next_packet(_Inout_ sqlsrv_stmt* stmt);

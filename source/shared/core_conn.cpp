@@ -204,15 +204,6 @@ static bool free_connection_handle(sqlsrv_conn* conn)
 
 } // anonymous namespace
 
-SQLHANDLE sqlsrv_conn::handle(void) const
-{
-    CHECK_CUSTOM_ERROR(native_bindings != nullptr && native_bindings->cleanup_failed,
-        const_cast<sqlsrv_conn*>(this), SQLSRV_ERROR_CONNECTION_UNAVAILABLE) {
-        throw core::CoreException();
-    }
-    return sqlsrv_context::handle();
-}
-
 void core_sqlsrv_cleanup_token_cache(SQLHENV environment)
 {
 #ifdef _WIN32
@@ -578,6 +569,15 @@ void core_sqlsrv_rollback( _Inout_ sqlsrv_conn* conn )
     catch ( core::CoreException& ) {
         throw;
     }
+}
+
+SQLHANDLE sqlsrv_conn::handle(void) const
+{
+    CHECK_CUSTOM_ERROR(native_bindings != nullptr && native_bindings->cleanup_failed,
+        const_cast<sqlsrv_conn*>(this), SQLSRV_ERROR_CONNECTION_UNAVAILABLE) {
+        throw core::CoreException();
+    }
+    return sqlsrv_context::handle();
 }
 
 // core_sqlsrv_close

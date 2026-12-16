@@ -1267,6 +1267,8 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
             if( finalize_output_params ) {
                 // if we're finished processing result sets, handle the output parameters
                 stmt->params_container.finalize_output_parameters();
+                // No further result can deliver outputs, so the PHP variables need not stay referenced.
+                stmt->params_container.release_output_references();
             }
 
             // mark we are past the end of all results
@@ -2986,6 +2988,15 @@ bool sqlsrv_param::send_data_packet(_Inout_ sqlsrv_stmt* stmt)
     } // NOT EOF
 }
 
+void sqlsrv_param_inout::release_output_reference()
+{
+    param_ptr_z = NULL;
+    if (!Z_ISUNDEF(output_reference)) {
+        zval_ptr_dtor(&output_reference);
+        ZVAL_UNDEF(&output_reference);
+    }
+}
+
 void sqlsrv_param_inout::release_data()
 {
     if (!Z_ISUNDEF(output_reference)) {
@@ -4103,6 +4114,16 @@ void sqlsrv_params_container::finalize_output_parameters()
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
         if (ptr) {
             ptr->finalize_output_value();
+        }
+    }
+}
+
+void sqlsrv_params_container::release_output_references()
+{
+    for (auto& entry : output_params) {
+        sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(entry.second);
+        if (ptr) {
+            ptr->release_output_reference();
         }
     }
 }

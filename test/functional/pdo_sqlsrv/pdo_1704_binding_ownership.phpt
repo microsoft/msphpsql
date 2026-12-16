@@ -91,12 +91,26 @@ try {
     }
     unset($stmt, $input, $output);
     var_dump($failures === 16, (int) $conn->query('SELECT 1')->fetchColumn() === 1);
+
+    // Delivered outputs must not stay referenced by the statement once all results are consumed.
+    $stmt = $conn->prepare('SELECT ?');
+    $delivered = 'value';
+    $replacement = 'other';
+    $stmt->bindParam(1, $delivered, PDO::PARAM_STR | PDO::PARAM_INPUT_OUTPUT, 16);
+    $stmt->execute();
+    $stmt->closeCursor();
+    $before = $releasedOutputs;
+    $delivered = new PendingOutput();
+    unset($delivered);
+    $stmt->bindParam(1, $replacement, PDO::PARAM_STR);
+    var_dump($releasedOutputs === $before + 1);
 } finally {
     unset($stmt);
     dropProc($conn, $proc);
 }
 ?>
 --EXPECT--
+bool(true)
 bool(true)
 bool(true)
 bool(true)
