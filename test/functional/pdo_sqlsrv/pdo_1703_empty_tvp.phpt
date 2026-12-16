@@ -22,7 +22,7 @@ function rows1703($stmt, $columns, $expected)
         if ($name === 'payload') {
             $stmt->bindColumn($i + 1, $bound[$i], PDO::PARAM_STR, 0, PDO::SQLSRV_ENCODING_BINARY);
         } else {
-            $type = in_array($name, array('id', 'qty', ''), true) ? PDO::PARAM_INT : PDO::PARAM_STR;
+            $type = in_array($name, array('id', 'qty', 'first_id', 'second_id', ''), true) ? PDO::PARAM_INT : PDO::PARAM_STR;
             $stmt->bindColumn($i + 1, $bound[$i], $type);
         }
     }
@@ -237,7 +237,50 @@ try {
 } finally {
     $conn->exec("DROP SCHEMA [$customSchema]");
 }
+$firstSchema = 'pdo1703ambiguousA' . getmypid();
+$secondSchema = 'pdo1703ambiguousB' . getmypid();
+$ambiguousType = 'pdo1703ambiguousType' . getmypid();
+$conn->exec("CREATE SCHEMA [$firstSchema]");
+try {
+    $conn->exec("CREATE SCHEMA [$secondSchema]");
+    try {
+        $conn->exec("CREATE TYPE [$firstSchema].[$ambiguousType] AS TABLE (first_id int)");
+        $conn->exec("CREATE TYPE [$secondSchema].[$ambiguousType] AS TABLE (second_id int, second_label nvarchar(20))");
+        $tvp = array($ambiguousType => array());
+        $stmt = $conn->prepare('SELECT * FROM ? ORDER BY 1');
+        $stmt->bindParam(1, $tvp, PDO::PARAM_LOB);
+        try {
+            try {
+                $stmt->execute();
+                throw new RuntimeException('An ambiguous table type was accepted');
+            } catch (PDOException $e) {
+                if ($e->errorInfo[0] !== 'IMSSP' || $e->errorInfo[1] !== -100) {
+                    throw $e;
+                }
+            }
+            foreach (array(
+                array($firstSchema, array('first_id'), array(array(23))),
+                array($secondSchema, array('second_id', 'second_label'), array(array(41, 'second schema')))
+            ) as list($schema, $columns, $populated)) {
+                foreach (array(array(), $populated) as $rows) {
+                    $tvp = array($ambiguousType => $rows, $schema);
+                    $stmt->execute();
+                    rows1703($stmt, $columns, $rows);
+                }
+            }
+        } finally {
+            unset($stmt);
+        }
+    } finally {
+        $conn->exec("IF TYPE_ID('$secondSchema.$ambiguousType') IS NOT NULL DROP TYPE [$secondSchema].[$ambiguousType]");
+        $conn->exec("IF TYPE_ID('$firstSchema.$ambiguousType') IS NOT NULL DROP TYPE [$firstSchema].[$ambiguousType]");
+        $conn->exec("DROP SCHEMA [$secondSchema]");
+    }
+} finally {
+    $conn->exec("DROP SCHEMA [$firstSchema]");
+}
 echo "Schema, values, distinct types and metadata recovery verified\n";
+echo "Ambiguous schemas rejected and explicit-schema retries verified\n";
 unset($conn);
 ?>
 --EXPECT--
@@ -288,3 +331,4 @@ Recovered 7
 Recovered 5
 Invalid type rejected
 Schema, values, distinct types and metadata recovery verified
+Ambiguous schemas rejected and explicit-schema retries verified

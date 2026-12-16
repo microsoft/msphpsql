@@ -267,7 +267,53 @@ try {
 } finally {
     sqlsrv_free_stmt(query1703($conn, "DROP SCHEMA [$customSchema]"));
 }
+$firstSchema = 'srv1703ambiguousA' . getmypid();
+$secondSchema = 'srv1703ambiguousB' . getmypid();
+$ambiguousType = 'srv1703ambiguousType' . getmypid();
+sqlsrv_free_stmt(query1703($conn, "CREATE SCHEMA [$firstSchema]"));
+try {
+    sqlsrv_free_stmt(query1703($conn, "CREATE SCHEMA [$secondSchema]"));
+    try {
+        sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$firstSchema].[$ambiguousType] AS TABLE (first_id int)"));
+        sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$secondSchema].[$ambiguousType] AS TABLE (second_id int, second_label nvarchar(20))"));
+        $tvp = array($ambiguousType => array());
+        $stmt = sqlsrv_prepare($conn, 'SELECT * FROM ? ORDER BY 1', array(array(&$tvp)));
+        if ($stmt === false) {
+            throw new RuntimeException(print_r(sqlsrv_errors(), true));
+        }
+        try {
+            if (sqlsrv_execute($stmt) !== false) {
+                throw new RuntimeException('An ambiguous table type was accepted');
+            }
+            $error = sqlsrv_errors(SQLSRV_ERR_ERRORS)[0];
+            if ($error['SQLSTATE'] !== 'IMSSP' || $error['code'] !== -124) {
+                throw new RuntimeException(print_r(sqlsrv_errors(), true));
+            }
+            foreach (array(
+                array($firstSchema, array('first_id'), array(array(23))),
+                array($secondSchema, array('second_id', 'second_label'), array(array(41, 'second schema')))
+            ) as list($schema, $columns, $populated)) {
+                foreach (array(array(), $populated) as $rows) {
+                    $tvp = array($ambiguousType => $rows, $schema);
+                    if (!sqlsrv_execute($stmt)) {
+                        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                    }
+                    rows1703($stmt, $columns, $rows);
+                }
+            }
+        } finally {
+            sqlsrv_free_stmt($stmt);
+        }
+    } finally {
+        sqlsrv_free_stmt(query1703($conn, "IF TYPE_ID('$secondSchema.$ambiguousType') IS NOT NULL DROP TYPE [$secondSchema].[$ambiguousType]"));
+        sqlsrv_free_stmt(query1703($conn, "IF TYPE_ID('$firstSchema.$ambiguousType') IS NOT NULL DROP TYPE [$firstSchema].[$ambiguousType]"));
+        sqlsrv_free_stmt(query1703($conn, "DROP SCHEMA [$secondSchema]"));
+    }
+} finally {
+    sqlsrv_free_stmt(query1703($conn, "DROP SCHEMA [$firstSchema]"));
+}
 echo "Schema, values, distinct types and metadata recovery verified\n";
+echo "Ambiguous schemas rejected and explicit-schema retries verified\n";
 sqlsrv_close($conn);
 ?>
 --EXPECT--
@@ -318,3 +364,4 @@ Recovered 7
 Recovered 5
 Invalid type rejected
 Schema, values, distinct types and metadata recovery verified
+Ambiguous schemas rejected and explicit-schema retries verified
