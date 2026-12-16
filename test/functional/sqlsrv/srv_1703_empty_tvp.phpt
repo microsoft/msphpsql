@@ -30,13 +30,16 @@ $conn = connect();
 $type = 'srv_1703_type_' . getmypid();
 $proc = 'srv_1703_proc_' . getmypid();
 $customSchema = 'srv 1703 schema ' . getmypid();
+$firstRow = array(7, 'first', '1.25', "\0\xff");
+$secondRow = array(9, 'second', '2.50', null);
 
 foreach (array(null, 'dbo', $customSchema) as $schema) {
     $sqlSchema = $schema === null ? 'dbo' : $schema;
     if ($schema === $customSchema) {
         sqlsrv_free_stmt(query1703($conn, "CREATE SCHEMA [$sqlSchema]"));
     }
-    sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$sqlSchema].[$type] AS TABLE (id int)"));
+    sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$sqlSchema].[$type] AS TABLE " .
+        "(id int NOT NULL, label nvarchar(20) NOT NULL, amount decimal(10,2) NULL, payload varbinary(max) NULL)"));
     try {
         sqlsrv_free_stmt(query1703($conn, "CREATE PROCEDURE [$sqlSchema].[$proc] @items [$sqlSchema].[$type] READONLY AS SELECT COUNT(*) FROM @items"));
         try {
@@ -54,7 +57,7 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 if ($stmt === false) {
                     throw new RuntimeException(print_r(sqlsrv_errors(), true));
                 }
-                foreach (array(array(), array(array(7)), array(array(7), array(9)), array()) as $rows) {
+                foreach (array(array(), array($firstRow), array($firstRow, $secondRow), array()) as $rows) {
                     $tvp[$type] = $rows;
                     if (!sqlsrv_execute($stmt)) {
                         throw new RuntimeException(print_r(sqlsrv_errors(), true));
@@ -66,7 +69,7 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 sqlsrv_free_stmt($stmt);
             }
             $populated = $tvp;
-            $populated[$type] = array(array(7), array(9));
+            $populated[$type] = array($firstRow, $secondRow);
             $first = $tvp;
             $second = $populated;
             $offset = 10;
@@ -97,7 +100,7 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 throw new RuntimeException('Expected a divide-by-zero error');
             }
             $divisor = 2;
-            foreach (array(array(), array(array(7), array(9)), array()) as $rows) {
+            foreach (array(array(), array($firstRow, $secondRow), array()) as $rows) {
                 $tvp[$type] = $rows;
                 if (!sqlsrv_execute($stmt)) {
                     throw new RuntimeException(print_r(sqlsrv_errors(), true));

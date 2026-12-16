@@ -3211,6 +3211,8 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     char*       table_type = ZSTR_VAL(table_type_name);
 
     core::SQLAllocHandle(SQL_HANDLE_STMT, *(stmt->conn), &chstmt);
+    auto free_metadata_stmt = [](SQLHANDLE handle) { ::SQLFreeHandle(SQL_HANDLE_STMT, handle); };
+    std::unique_ptr<void, decltype(free_metadata_stmt)> metadata_stmt(chstmt, free_metadata_stmt);
 
     rc = SQLSetStmtAttr(chstmt, SQL_SOPT_SS_NAME_SCOPE, (SQLPOINTER)SQL_SS_NAME_SCOPE_TABLE_TYPE, SQL_IS_UINTEGER);
     CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(rc), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
@@ -3268,7 +3270,6 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     }
 
     SQLCloseCursor(chstmt);
-    SQLFreeHandle(SQL_HANDLE_STMT, chstmt);
 }
 
 void sqlsrv_param_tvp::release_data()
@@ -3370,15 +3371,15 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
     param_ptr_z = tvp_data_z;
     HashTable* rows_ht = Z_ARRVAL_P(tvp_data_z);
     this->num_rows = zend_hash_num_elements(rows_ht);
+
+    // Older ODBC drivers also require constituent descriptors for zero-row TVPs.
+    get_tvp_metadata(stmt, tvp_name, schema_name);
     if (this->num_rows == 0) {
         // TVP has no data
         return 0;
     }
 
-    // Given the table type name, get its column meta data next
-    size_t total_num_columns = 0;
-    get_tvp_metadata(stmt, tvp_name, schema_name);
-    total_num_columns = tvp_columns.size();
+    const size_t total_num_columns = tvp_columns.size();
 
     // (1) Is the array empty?
     // (2) Check individual rows and see if their sizes are consistent?
@@ -3540,7 +3541,15 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
     }
 
     if (num_rows == 0) {
-        // Empty TVPs need type/schema metadata, but have no columns or rows to bind.
+        size_t ordinal = param_pos + 1;
+        core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(ordinal), SQL_IS_INTEGER);
+        for (auto& column : tvp_columns) {
+            sqlsrv_param_tvp* column_param = column.second;
+            column_param->c_data_type = SQL_C_DEFAULT;
+            column_param->strlen_or_indptr = SQL_NULL_DATA;
+            column_param->bind_param(stmt);
+        }
+        core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(0), SQL_IS_INTEGER);
         return;
     }
 
