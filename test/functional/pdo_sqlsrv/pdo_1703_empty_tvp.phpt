@@ -8,6 +8,31 @@ PHPT_EXEC=true
 <?php
 require_once('MsSetup.inc');
 
+function rows1703($stmt, $columns, $expected)
+{
+    $names = array();
+    for ($i = 0; $i < $stmt->columnCount(); $i++) {
+        $names[] = $stmt->getColumnMeta($i)['name'];
+    }
+    if ($names !== $columns) {
+        throw new RuntimeException('Unexpected TVP schema after reuse');
+    }
+    $bound = array_fill(0, count($columns), null);
+    foreach ($columns as $i => $name) {
+        if ($name === 'payload') {
+            $stmt->bindColumn($i + 1, $bound[$i], PDO::PARAM_STR, 0, PDO::SQLSRV_ENCODING_BINARY);
+        } else {
+            $type = in_array($name, array('id', 'qty', ''), true) ? PDO::PARAM_INT : PDO::PARAM_STR;
+            $stmt->bindColumn($i + 1, $bound[$i], $type);
+        }
+    }
+    $actual = $stmt->fetchAll(PDO::FETCH_NUM);
+    if ($actual !== $expected) {
+        throw new RuntimeException('TVP values changed after reuse: ' . var_export($actual, true));
+    }
+    $stmt->closeCursor();
+}
+
 $conn = new PDO("sqlsrv:Server=$server;Database=$databaseName;Encrypt=$encrypt", $uid, $pwd);
 $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $type = 'pdo_1703_type_' . getmypid();
@@ -101,6 +126,17 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 $stmt->closeCursor();
             }
             unset($stmt);
+            if ($schema === $customSchema) {
+                foreach (array("{CALL [$sqlSchema].[$proc](?)}", 'SELECT COUNT(*) FROM ?') as $sql) {
+                    $stmt = $conn->prepare($sql);
+                    foreach (array(array(), array($firstRow)) as $rows) {
+                        $stmt->bindValue(1, array($type => $rows), PDO::PARAM_LOB);
+                        $stmt->execute();
+                        rows1703($stmt, array(''), array(array(count($rows))));
+                    }
+                    unset($stmt);
+                }
+            }
         } finally {
             $conn->exec("DROP PROCEDURE [$sqlSchema].[$proc]");
         }
@@ -120,7 +156,89 @@ try {
 } catch (PDOException $e) {
     echo "Invalid type rejected\n";
 }
-unset($stmt, $conn);
+unset($stmt);
+$otherType = $type . '_other';
+$conn->exec("CREATE SCHEMA [$customSchema]");
+try {
+    $conn->exec("CREATE TYPE dbo.[$type] AS TABLE " .
+        "(id int NOT NULL, label nvarchar(20), amount decimal(10,2), payload varbinary(max))");
+    try {
+        $conn->exec("CREATE TYPE [$customSchema].[$type] AS TABLE " .
+            "(code varchar(20), qty int, marker char(1), note nvarchar(20))");
+        try {
+            $tvp = array($type => array(), $customSchema);
+            $stmt = $conn->prepare('SELECT * FROM ? ORDER BY 1');
+            $stmt->bindParam(1, $tvp, PDO::PARAM_LOB);
+            $defaultColumns = array('id', 'label', 'amount', 'payload');
+            $customColumns = array('code', 'qty', 'marker', 'note');
+            $customRows = array(array('custom', 31, 'C', 'custom schema'));
+            $otherRows = array(array('other', 42));
+            foreach (array(
+                array($customSchema, array(), $customColumns),
+                array(null, array(), $defaultColumns),
+                array(null, array($firstRow, $secondRow), $defaultColumns),
+                array($customSchema, $customRows, $customColumns),
+                array(null, array($firstRow), $defaultColumns),
+                array($customSchema, array(), $customColumns)
+            ) as list($schema, $rows, $columns)) {
+                $tvp = array($type => $rows);
+                if ($schema !== null) {
+                    $tvp[] = $schema;
+                }
+                $stmt->execute();
+                rows1703($stmt, $columns, $rows);
+            }
+            foreach (array(
+                array($type . '_missing' => array()),
+                array($type => array(), $customSchema . '_missing')
+            ) as $invalid) {
+                $tvp = $invalid;
+                try {
+                    $stmt->execute();
+                    throw new RuntimeException('Invalid TVP metadata was accepted');
+                } catch (PDOException $e) {
+                    if ($e->errorInfo[0] !== 'IMSSP' || $e->errorInfo[1] !== -100) {
+                        throw $e;
+                    }
+                }
+                foreach (array(array(), array($firstRow, $secondRow)) as $rows) {
+                    $tvp = array($type => $rows);
+                    $stmt->execute();
+                    rows1703($stmt, $defaultColumns, $rows);
+                }
+            }
+            unset($stmt);
+            $conn->exec("CREATE TYPE [$customSchema].[$otherType] AS TABLE (code varchar(20), qty int)");
+            try {
+                $first = array($type => array(), 'dbo');
+                $second = array($otherType => $otherRows, $customSchema);
+                $stmt = $conn->prepare('SELECT (SELECT COUNT(*) FROM ?) * 10 + (SELECT COUNT(*) FROM ?)');
+                $stmt->bindParam(2, $second, PDO::PARAM_LOB);
+                $stmt->bindParam(1, $first, PDO::PARAM_LOB);
+                foreach (array(
+                    array($first, $second, 1),
+                    array($second, $first, 10),
+                    array(array($type => array($firstRow), 'dbo'), array($otherType => array(), $customSchema), 10),
+                    array(array($otherType => array(), $customSchema), array($type => array($secondRow), 'dbo'), 1)
+                ) as list($first, $second, $expected)) {
+                    $stmt->execute();
+                    rows1703($stmt, array(''), array(array($expected)));
+                }
+                unset($stmt);
+            } finally {
+                $conn->exec("DROP TYPE [$customSchema].[$otherType]");
+            }
+        } finally {
+            $conn->exec("DROP TYPE [$customSchema].[$type]");
+        }
+    } finally {
+        $conn->exec("DROP TYPE dbo.[$type]");
+    }
+} finally {
+    $conn->exec("DROP SCHEMA [$customSchema]");
+}
+echo "Schema, values, distinct types and metadata recovery verified\n";
+unset($conn);
 ?>
 --EXPECT--
 0
@@ -169,3 +287,4 @@ Recovered 5
 Recovered 7
 Recovered 5
 Invalid type rejected
+Schema, values, distinct types and metadata recovery verified

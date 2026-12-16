@@ -26,6 +26,26 @@ function count1703($stmt)
     echo $row[0] . "\n";
 }
 
+function rows1703($stmt, $columns, $expected)
+{
+    $metadata = sqlsrv_field_metadata($stmt);
+    if ($metadata === false || array_column($metadata, 'Name') !== $columns) {
+        throw new RuntimeException('Unexpected TVP schema after reuse');
+    }
+    $actual = array();
+    while (($row = sqlsrv_fetch_array($stmt, SQLSRV_FETCH_NUMERIC)) !== null) {
+        if ($row === false) {
+            throw new RuntimeException(print_r(sqlsrv_errors(), true));
+        }
+        $actual[] = $row;
+    }
+    if ($actual !== $expected) {
+        throw new RuntimeException('TVP values changed after reuse: ' . var_export($actual, true));
+    }
+    while (sqlsrv_next_result($stmt) === true) {
+    }
+}
+
 $conn = connect();
 $type = 'srv_1703_type_' . getmypid();
 $proc = 'srv_1703_proc_' . getmypid();
@@ -131,6 +151,16 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 }
             }
             sqlsrv_free_stmt($stmt);
+            if ($schema === $customSchema) {
+                foreach (array("{CALL [$sqlSchema].[$proc](?)}", 'SELECT COUNT(*) FROM ?') as $sql) {
+                    foreach (array(array(), array($firstRow)) as $rows) {
+                        $implicit = array($type => $rows);
+                        $stmt = query1703($conn, $sql, array(array($implicit)));
+                        rows1703($stmt, array(''), array(array(count($rows))));
+                        sqlsrv_free_stmt($stmt);
+                    }
+                }
+            }
         } finally {
             sqlsrv_free_stmt(query1703($conn, "DROP PROCEDURE [$sqlSchema].[$proc]"));
         }
@@ -147,6 +177,97 @@ if ($stmt !== false) {
     throw new RuntimeException('An unknown empty table type was accepted');
 }
 echo "Invalid type rejected\n";
+
+$otherType = $type . '_other';
+sqlsrv_free_stmt(query1703($conn, "CREATE SCHEMA [$customSchema]"));
+try {
+    sqlsrv_free_stmt(query1703($conn, "CREATE TYPE dbo.[$type] AS TABLE " .
+        "(id int NOT NULL, label nvarchar(20), amount decimal(10,2), payload varbinary(max))"));
+    try {
+        sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$customSchema].[$type] AS TABLE " .
+            "(code varchar(20), qty int, marker char(1), note nvarchar(20))"));
+        try {
+            $tvp = array($type => array(), $customSchema);
+            $stmt = sqlsrv_prepare($conn, 'SELECT * FROM ? ORDER BY 1', array(array(&$tvp)));
+            if ($stmt === false) {
+                throw new RuntimeException(print_r(sqlsrv_errors(), true));
+            }
+            $defaultColumns = array('id', 'label', 'amount', 'payload');
+            $customColumns = array('code', 'qty', 'marker', 'note');
+            $customRows = array(array('custom', 31, 'C', 'custom schema'));
+            $otherRows = array(array('other', 42));
+            foreach (array(
+                array($customSchema, array(), $customColumns),
+                array(null, array(), $defaultColumns),
+                array(null, array($firstRow, $secondRow), $defaultColumns),
+                array($customSchema, $customRows, $customColumns),
+                array(null, array($firstRow), $defaultColumns),
+                array($customSchema, array(), $customColumns)
+            ) as list($schema, $rows, $columns)) {
+                $tvp = array($type => $rows);
+                if ($schema !== null) {
+                    $tvp[] = $schema;
+                }
+                if (!sqlsrv_execute($stmt)) {
+                    throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                }
+                rows1703($stmt, $columns, $rows);
+            }
+            foreach (array(
+                array($type . '_missing' => array()),
+                array($type => array(), $customSchema . '_missing')
+            ) as $invalid) {
+                $tvp = $invalid;
+                if (sqlsrv_execute($stmt) !== false) {
+                    throw new RuntimeException('Invalid TVP metadata was accepted');
+                }
+                $error = sqlsrv_errors(SQLSRV_ERR_ERRORS)[0];
+                if ($error['SQLSTATE'] !== 'IMSSP' || $error['code'] !== -124) {
+                    throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                }
+                foreach (array(array(), array($firstRow, $secondRow)) as $rows) {
+                    $tvp = array($type => $rows);
+                    if (!sqlsrv_execute($stmt)) {
+                        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                    }
+                    rows1703($stmt, $defaultColumns, $rows);
+                }
+            }
+            sqlsrv_free_stmt($stmt);
+            sqlsrv_free_stmt(query1703($conn, "CREATE TYPE [$customSchema].[$otherType] AS TABLE (code varchar(20), qty int)"));
+            try {
+                $first = array($type => array(), 'dbo');
+                $second = array($otherType => $otherRows, $customSchema);
+                $stmt = sqlsrv_prepare($conn, 'SELECT (SELECT COUNT(*) FROM ?) * 10 + (SELECT COUNT(*) FROM ?)',
+                    array(array(&$first), array(&$second)));
+                if ($stmt === false) {
+                    throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                }
+                foreach (array(
+                    array($first, $second, 1),
+                    array($second, $first, 10),
+                    array(array($type => array($firstRow), 'dbo'), array($otherType => array(), $customSchema), 10),
+                    array(array($otherType => array(), $customSchema), array($type => array($secondRow), 'dbo'), 1)
+                ) as list($first, $second, $expected)) {
+                    if (!sqlsrv_execute($stmt)) {
+                        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                    }
+                    rows1703($stmt, array(''), array(array($expected)));
+                }
+                sqlsrv_free_stmt($stmt);
+            } finally {
+                sqlsrv_free_stmt(query1703($conn, "DROP TYPE [$customSchema].[$otherType]"));
+            }
+        } finally {
+            sqlsrv_free_stmt(query1703($conn, "DROP TYPE [$customSchema].[$type]"));
+        }
+    } finally {
+        sqlsrv_free_stmt(query1703($conn, "DROP TYPE dbo.[$type]"));
+    }
+} finally {
+    sqlsrv_free_stmt(query1703($conn, "DROP SCHEMA [$customSchema]"));
+}
+echo "Schema, values, distinct types and metadata recovery verified\n";
 sqlsrv_close($conn);
 ?>
 --EXPECT--
@@ -196,3 +317,4 @@ Recovered 5
 Recovered 7
 Recovered 5
 Invalid type rejected
+Schema, values, distinct types and metadata recovery verified

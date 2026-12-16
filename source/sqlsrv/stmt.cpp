@@ -1273,9 +1273,12 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
         stmt->free_param_data();
 
         SQLFreeStmt( stmt->handle(), SQL_RESET_PARAMS );
-        zval_ptr_dtor( stmt->params_z );
-        sqlsrv_free( stmt->params_z );
-        stmt->params_z = NULL;
+        // Keep prepared TVP references so callers can correct metadata errors and retry.
+        if (!stmt->prepared || !stmt->has_tvp_bindings) {
+            zval_ptr_dtor( stmt->params_z );
+            sqlsrv_free( stmt->params_z );
+            stmt->params_z = NULL;
+        }
         throw;
     }
 }
