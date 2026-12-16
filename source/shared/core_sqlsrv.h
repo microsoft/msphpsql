@@ -1751,7 +1751,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     void begin_binding_pass();
     void clear_bindings();
     void reset_bindings();
-    void abort_execution(bool preserve_output = false);
+    void abort_execution(bool preserve_output = false, bool cancel_native = true);
     void retire();
     SQLRETURN release_native_handle();
     void release_bound_handle();

@@ -252,7 +252,7 @@ void sqlsrv_stmt::retire()
     }
 }
 
-void sqlsrv_stmt::abort_execution(bool preserve_output)
+void sqlsrv_stmt::abort_execution(bool preserve_output, bool cancel_native)
 {
     if (preserve_output) {
         for (auto& parameter : params_container.output_params) {
@@ -266,9 +266,13 @@ void sqlsrv_stmt::abort_execution(bool preserve_output)
     data_pending = false;
     binding_pass_active = false;
     if (!retired && native_bindings->handle != SQL_NULL_HANDLE) {
-        SQLRETURN r = ::SQLCancel(native_bindings->handle);
-        if (!SQL_SUCCEEDED(r)) {
-            LOG(SEV_ERROR, "Failed to cancel parameter execution (ODBC return code %1!d!).", r);
+        SQLRETURN r = SQL_SUCCESS;
+        // A failed execute leaves nothing to cancel; cancelling would discard the prepared state.
+        if (cancel_native) {
+            r = ::SQLCancel(native_bindings->handle);
+            if (!SQL_SUCCEEDED(r)) {
+                LOG(SEV_ERROR, "Failed to cancel parameter execution (ODBC return code %1!d!).", r);
+            }
         }
         if (native_bindings->parameter_focus) {
             r = ::SQLSetStmtAttr(native_bindings->handle, SQL_SOPT_SS_PARAM_FOCUS, nullptr, SQL_IS_INTEGER);
@@ -750,7 +754,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
 
         // if the statement executed but failed in a subsequent operation before returning,
         // we need to remove all the parameters and cancel the statement
-        stmt->abort_execution(execution_started);
+        stmt->abort_execution(execution_started, r != SQL_ERROR);
 
         throw e;
     }
@@ -3213,6 +3217,22 @@ void sqlsrv_param_inout::preserve_output_buffer()
     }
 }
 
+// Replaced output values are destroyed only after finalization completes, because a PHP destructor
+// may free the statement while its bindings are still being updated.
+namespace {
+thread_local std::vector<zval>* deferred_output_values = nullptr;
+
+void discard_output_value(zval* value_z)
+{
+    if (deferred_output_values != nullptr && Z_REFCOUNTED_P(value_z)) {
+        deferred_output_values->push_back(*value_z);
+        ZVAL_UNDEF(value_z);
+    } else {
+        zval_ptr_dtor(value_z);
+    }
+}
+}
+
 // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
 void sqlsrv_param_inout::finalize_output_value()
 {
@@ -3230,7 +3250,7 @@ void sqlsrv_param_inout::finalize_output_value()
             throw core::CoreException();
         }
         if (size != 0) {
-            zval_ptr_dtor(value_z);
+            discard_output_value(value_z);
             if (param_php_type == IS_LONG) {
                 ZVAL_LONG(value_z, 0);
             } else {
@@ -3288,7 +3308,7 @@ void sqlsrv_param_inout::finalize_output_string()
 {
     zval* value_z = Z_REFVAL_P(param_ptr_z);
     if (Z_TYPE_P(value_z) != IS_STRING) {
-        zval_ptr_dtor(value_z);
+        discard_output_value(value_z);
         ZVAL_EMPTY_STRING(value_z);
     }
 
@@ -3298,7 +3318,7 @@ void sqlsrv_param_inout::finalize_output_string()
         return;
     }
     if (strlen_or_indptr == SQL_NULL_DATA) {
-        zval_ptr_dtor(value_z);
+        discard_output_value(value_z);
         ZVAL_NULL(value_z);
         return;
     }
@@ -4109,6 +4129,18 @@ void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = f
 // If a NULL was returned by SQL Server to any output parameter, set the parameter to NULL as well
 void sqlsrv_params_container::finalize_output_parameters()
 {
+    struct deferred_scope {
+        std::vector<zval> values;
+        std::vector<zval>* previous;
+        deferred_scope() : previous(deferred_output_values) { deferred_output_values = &values; }
+        ~deferred_scope()
+        {
+            deferred_output_values = previous;
+            for (zval& value : values) {
+                zval_ptr_dtor(&value);
+            }
+        }
+    } scope;
     std::map<SQLUSMALLINT, sqlsrv_param*>::iterator it;
     for (it = output_params.begin(); it != output_params.end(); ++it) {
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
