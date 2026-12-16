@@ -734,7 +734,6 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     }
 
     stmt->data_pending = (r == SQL_NEED_DATA);
-    fprintf(stderr, "DBG1704 exec r=%d has_result=%d\n", (int)r, (int)(r != SQL_NO_DATA && core_sqlsrv_has_any_result(stmt)));
 
     // if data is needed (streams were bound) and they should be sent at execute time, then do so now
     if( r == SQL_NEED_DATA && stmt->send_streams_at_exec ) {
@@ -2865,7 +2864,6 @@ void sqlsrv_param::bind_param(_Inout_ sqlsrv_stmt* stmt)
     binding_stmt = stmt;
     stmt->native_bindings->bindings.push_back(std::move(owner));
     stmt->binding_parameters.emplace(binding, this);
-    fprintf(stderr,"DBG1704 bind dir=%d bl=%lld ind=%lld cs=%lld bytes=%zu\n",(int)direction,(long long)buffer_length,(long long)strlen_or_indptr,(long long)column_size,binding->bytes.size());
     update_binding(stmt);
     SQLPOINTER value = token ? static_cast<SQLPOINTER>(binding) :
         (buffer == nullptr ? nullptr : binding->bytes.data());
