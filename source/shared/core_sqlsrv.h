@@ -1780,7 +1780,8 @@ struct sqlsrv_stmt : public sqlsrv_context {
     sqlsrv_native_connection* binding_connection = nullptr;
     sqlsrv_native_statement* native_bindings = nullptr;
     std::map<sqlsrv_native_binding*, sqlsrv_param*> binding_parameters;
-    bool has_tvp_bindings = false;        // Whether the statement has bound a TVP\r\n    bool past_fetch_end;                  // Core_sqlsrv_fetch sets this field when the statement goes beyond the last row
+    bool has_tvp_bindings = false;        // Whether the statement has bound a TVP
+    bool past_fetch_end;                  // Core_sqlsrv_fetch sets this field when the statement goes beyond the last row
     sqlsrv_result_set* current_results;   // Current result set
     SQLULEN cursor_type;                  // Type of cursor for the current result set
     bool has_rows;                        // Has_rows is set if there are actual rows in the row set
