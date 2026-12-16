@@ -1424,9 +1424,11 @@ void core_sqlsrv_set_decimal_places(_Inout_ sqlsrv_stmt* stmt, _In_ zval* value_
 bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool get_all /*= false*/)
 {
     bool bMore = false;
+    bool pending_on_entry = false;
 
     try {
         stmt->handle();
+        pending_on_entry = stmt->data_pending;
         if (!stmt->data_pending) {
             return false;
         }
@@ -1446,7 +1448,8 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
             }
         }
     } catch (core::CoreException& e) {
-        stmt->abort_execution(stmt->data_pending);
+        // data_pending may already be cleared by the terminal call; ODBC still owned the buffers on entry.
+        stmt->abort_execution(pending_on_entry);
         throw e;
     }
 
