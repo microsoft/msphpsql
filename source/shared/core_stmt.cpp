@@ -3018,6 +3018,7 @@ bool sqlsrv_param_inout::prepare_param(_In_ zval* param_ref, _Inout_ zval* param
     }
     ZVAL_COPY(&output_reference, param_ref);
     param_ptr_z = &output_reference;
+    output_finalized = false;
 
     int type = Z_TYPE_P(param_z);
     was_null = (type == IS_NULL);
@@ -3195,7 +3196,7 @@ void sqlsrv_param_inout::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_
 
 void sqlsrv_param_inout::preserve_output_buffer()
 {
-    if (param_ptr_z == nullptr || binding == nullptr) {
+    if (param_ptr_z == nullptr || binding == nullptr || output_finalized) {
         return;
     }
     zval* value_z = Z_REFVAL_P(param_ptr_z);
@@ -4146,6 +4147,7 @@ void sqlsrv_params_container::finalize_output_parameters()
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
         if (ptr) {
             ptr->finalize_output_value();
+            ptr->output_finalized = true;
         }
     }
 }

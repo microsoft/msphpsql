@@ -1548,11 +1548,12 @@ struct sqlsrv_param_inout : public sqlsrv_param
     bool            was_bool;       // false by default - the original parameter was a boolean zval
     sqlsrv_stmt*    stmt;           // NULL by default - points to the statement object mainly for error processing
     zval           output_reference;
+    bool           output_finalized; // The PHP value already holds the converted output, so raw buffers must not overwrite it
 
     sqlsrv_param_inout(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type,
                        _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, SQLSRV_PHPTYPE php_out_type) :
         sqlsrv_param(param_num, dir, enc, sql_type, col_size, dec_digits),
-        php_out_type(php_out_type), was_bool(false), stmt(NULL)
+        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false)
     {
         ZVAL_UNDEF(&output_reference);
     }
