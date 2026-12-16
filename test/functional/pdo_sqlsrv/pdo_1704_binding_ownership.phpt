@@ -92,6 +92,24 @@ try {
     unset($stmt, $input, $output);
     var_dump($failures === 16, (int) $conn->query('SELECT 1')->fetchColumn() === 1);
 
+    // The same statement must recover after a failed execute when only the bound value is corrected.
+    $stmt = $conn->prepare('SELECT CAST(? AS int), CAST(? AS int)');
+    $first = 1;
+    $second = 'not a number';
+    $stmt->bindParam(1, $first, PDO::PARAM_STR);
+    $stmt->bindParam(2, $second, PDO::PARAM_STR);
+    try {
+        $stmt->execute();
+        var_dump(false);
+    } catch (PDOException $e) {
+        var_dump(strpos($e->getMessage(), 'Conversion failed') !== false);
+    }
+    $second = '2';
+    $stmt->execute();
+    var_dump($stmt->fetch(PDO::FETCH_NUM) === ['1', '2']);
+    $stmt->closeCursor();
+    unset($stmt);
+
     // Delivered outputs must not stay referenced by the statement once all results are consumed.
     $stmt = $conn->prepare('SELECT ?');
     $delivered = 'value';
@@ -110,6 +128,8 @@ try {
 }
 ?>
 --EXPECT--
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)

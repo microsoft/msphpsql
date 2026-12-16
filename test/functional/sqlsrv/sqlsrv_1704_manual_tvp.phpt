@@ -81,6 +81,27 @@ try {
             sqlsrv_free_stmt($stmt);
         }
     }
+    $stmt = sqlsrv_prepare($conn, 'SELECT id FROM ? ORDER BY id', [[$tvp]], ['SendStreamParamsAtExec' => false]);
+    if (sqlsrv_send_stream_data($stmt) !== false || sqlsrv_errors() === null) {
+        throw new RuntimeException('Sending before execute must return false with a diagnostic');
+    }
+    if (!sqlsrv_execute($stmt)) {
+        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+    }
+    if (sqlsrv_send_stream_data($stmt) === false) {
+        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+    }
+    sqlsrv_cancel($stmt);
+    if (sqlsrv_send_stream_data($stmt) !== false || sqlsrv_errors() === null) {
+        throw new RuntimeException('Sending after cancel must return false with a diagnostic');
+    }
+    if (!sqlsrv_execute($stmt)) {
+        throw new RuntimeException(print_r(sqlsrv_errors(), true));
+    }
+    finishSending($stmt);
+    var_dump(rows($stmt) === [['id' => 7], ['id' => 9]]);
+    sqlsrv_free_stmt($stmt);
+
     $stmt = checkedQuery($conn, 'SELECT id, label FROM ? ORDER BY id',
         [[[$text => [[3, 'alpha'], [8, null]]]]], ['SendStreamParamsAtExec' => false]);
     finishSending($stmt);
@@ -130,6 +151,7 @@ try {
 }
 ?>
 --EXPECT--
+bool(true)
 bool(true)
 bool(true)
 bool(true)

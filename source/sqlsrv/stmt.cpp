@@ -718,7 +718,7 @@ PHP_FUNCTION( sqlsrv_num_fields )
         RETURN_LONG( fields );
     }
 
-    catch( ss::SSException& ) {
+    catch( core::CoreException& ) {
 
         RETURN_FALSE;
     }
