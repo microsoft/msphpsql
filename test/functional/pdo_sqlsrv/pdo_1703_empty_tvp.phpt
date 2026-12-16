@@ -39,6 +39,23 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
 
                 $stmt = $conn->prepare($sql);
                 $stmt->bindParam(1, $tvp, PDO::PARAM_LOB);
+                if ($schema === null && $sql === 'SELECT COUNT(*) FROM ?') {
+                    // Warm eight executions, then bound allocations over 128 empty reuses.
+                    for ($iteration = 0; $iteration < 136; $iteration++) {
+                        $stmt->execute();
+                        $count = $stmt->fetchColumn();
+                        if ($count === false || (int)$count !== 0) {
+                            throw new RuntimeException('Expected an empty TVP during repeated reuse');
+                        }
+                        $stmt->closeCursor();
+                        if ($iteration === 7) {
+                            $memoryBefore = memory_get_usage();
+                        }
+                    }
+                    if (memory_get_usage() - $memoryBefore > 65536) {
+                        throw new RuntimeException('Empty TVP reuse retained column allocations');
+                    }
+                }
                 foreach (array(array(), array($firstRow), array($firstRow, $secondRow), array()) as $rows) {
                     $tvp[$type] = $rows;
                     $stmt->execute();

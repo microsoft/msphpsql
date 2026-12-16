@@ -57,6 +57,26 @@ foreach (array(null, 'dbo', $customSchema) as $schema) {
                 if ($stmt === false) {
                     throw new RuntimeException(print_r(sqlsrv_errors(), true));
                 }
+                if ($schema === null && $sql === 'SELECT COUNT(*) FROM ?') {
+                    // Warm eight executions, then bound allocations over 128 empty reuses.
+                    for ($iteration = 0; $iteration < 136; $iteration++) {
+                        if (!sqlsrv_execute($stmt)) {
+                            throw new RuntimeException(print_r(sqlsrv_errors(), true));
+                        }
+                        $row = sqlsrv_fetch_array($stmt, SQLSRV_FETCH_NUMERIC);
+                        if ($row === false || $row === null || (int)$row[0] !== 0) {
+                            throw new RuntimeException('Expected an empty TVP during repeated reuse');
+                        }
+                        while (sqlsrv_next_result($stmt) === true) {
+                        }
+                        if ($iteration === 7) {
+                            $memoryBefore = memory_get_usage();
+                        }
+                    }
+                    if (memory_get_usage() - $memoryBefore > 65536) {
+                        throw new RuntimeException('Empty TVP reuse retained column allocations');
+                    }
+                }
                 foreach (array(array(), array($firstRow), array($firstRow, $secondRow), array()) as $rows) {
                     $tvp[$type] = $rows;
                     if (!sqlsrv_execute($stmt)) {

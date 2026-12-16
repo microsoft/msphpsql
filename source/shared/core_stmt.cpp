@@ -3319,6 +3319,9 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
         return 0;
     }
 
+    // Empty executions retain their parameters until rebinding resets the ODBC descriptors.
+    release_data();
+
     // This method verifies if the table-valued parameter (i.e. param_z) provided by the user is valid.
     // The number of columns in the given table-valued parameter is returned, which may be zero.
     HashTable* inputs_ht = Z_ARRVAL_P(param_z);
