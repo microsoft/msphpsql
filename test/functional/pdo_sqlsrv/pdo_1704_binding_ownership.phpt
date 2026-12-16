@@ -47,6 +47,25 @@ try {
         $text = str_repeat("\xE2\x82\xAC", 21);
         $binary = $null = $empty = 'old';
     }
+
+    $inputText = 'input-only';
+    $inputInteger = 27;
+    $stmt->bindParam(1, $inputText, PDO::PARAM_STR);
+    $stmt->bindParam(2, $inputInteger, PDO::PARAM_INT);
+    $text = 'x';
+    $integer = ['unbound output'];
+    $stmt->execute();
+    $stmt->closeCursor();
+    var_dump($text === 'x', $integer === ['unbound output'],
+        $inputText === 'input-only', $inputInteger === 27,
+        $binary === "\x00\x01\xFF", $null === null, $empty === '');
+
+    $integer = 10;
+    $stmt->bindParam(1, $text, PDO::PARAM_STR, 16);
+    $stmt->bindParam(2, $integer, PDO::PARAM_INT | PDO::PARAM_INPUT_OUTPUT, 4);
+    $stmt->execute();
+    $stmt->closeCursor();
+    var_dump($text === str_repeat("\xE2\x82\xAC", 16), $integer === 11);
     unset($stmt);
 
     $stmt = $conn->prepare('SELECT CAST(? AS int)');
@@ -78,6 +97,15 @@ try {
 }
 ?>
 --EXPECT--
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)

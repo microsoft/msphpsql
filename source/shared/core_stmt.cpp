@@ -3205,7 +3205,8 @@ void sqlsrv_param_inout::preserve_output_buffer()
 // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
 void sqlsrv_param_inout::finalize_output_value()
 {
-    if (param_ptr_z == NULL) {
+    // A detached binding (e.g. PDO rebound this slot as input) has no native output to apply.
+    if (param_ptr_z == NULL || binding == nullptr) {
         return;
     }
 
