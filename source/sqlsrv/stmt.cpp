@@ -1017,6 +1017,10 @@ PHP_FUNCTION( sqlsrv_send_stream_data )
 
     try {
 
+        stmt->handle();
+        CHECK_CUSTOM_ERROR(!stmt->executed, stmt, SQLSRV_ERROR_STATEMENT_NOT_EXECUTED) {
+            throw ss::SSException();
+        }
         // if everything was sent at execute time, just return that there is nothing more to send.
         if( stmt->send_streams_at_exec ) {
             RETURN_NULL();
@@ -1237,7 +1241,7 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
                         }
                     }
                 } catch (core::CoreException&) {
-                    SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+                    stmt->binding_pass_active = false;
                     throw;
                 }
             }
@@ -1270,9 +1274,7 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
 #pragma warning(pop)
     }
     catch( core::CoreException& ) {
-        stmt->free_param_data();
-
-        SQLFreeStmt( stmt->handle(), SQL_RESET_PARAMS );
+        stmt->abort_execution();
         zval_ptr_dtor( stmt->params_z );
         sqlsrv_free( stmt->params_z );
         stmt->params_z = NULL;
@@ -1311,6 +1313,16 @@ PHP_FUNCTION( sqlsrv_cancel )
             throw ss::SSException();
         }
 
+        if (stmt->data_pending) {
+            // Cancellation does not unbind buffers or discard partially sent TVP rows.
+            stmt->reset_bindings();
+            stmt->executed = false;
+            stmt->data_pending = false;
+            stmt->past_next_result_end = true;
+            stmt->binding_pass_active = false;
+            stmt->free_param_data();
+        }
+
         RETURN_TRUE;
     }
     catch( core::CoreException& ) {
@@ -1340,7 +1352,8 @@ void __cdecl sqlsrv_stmt_dtor( _Inout_ zend_resource *rsrc )
     // When MARS is enabled, freeing a statement with unconsumed results causes
     // the ODBC driver to cancel the batch execution, which can roll back
     // uncommitted implicit transactions, leading to silent data loss.
-    if (stmt->executed && !stmt->past_next_result_end) {
+    if (stmt->executed && !stmt->past_next_result_end &&
+        !stmt->retired && !stmt->binding_connection->cleanup_failed) {
         close_active_stream(stmt);
         SQLRETURN r = SQL_SUCCESS;
         while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {

@@ -191,17 +191,27 @@ static void release_access_token(sqlsrv_conn* conn)
     conn->token_cache_entry = nullptr;
 }
 
-static void free_connection_handle(sqlsrv_conn* conn)
+static bool free_connection_handle(sqlsrv_conn* conn)
 {
-    if (!conn) return;
+    if (!conn) return true;
     if (!SQL_SUCCEEDED(conn->invalidate())) {
         LOG(SEV_ERROR, "Failed to free ODBC connection handle.");
-        return;
+        return false;
     }
     release_access_token(conn);
+    return true;
 }
 
 } // anonymous namespace
+
+SQLHANDLE sqlsrv_conn::handle(void) const
+{
+    CHECK_CUSTOM_ERROR(native_bindings != nullptr && native_bindings->cleanup_failed,
+        const_cast<sqlsrv_conn*>(this), SQLSRV_ERROR_CONNECTION_UNAVAILABLE) {
+        throw core::CoreException();
+    }
+    return sqlsrv_context::handle();
+}
 
 void core_sqlsrv_cleanup_token_cache(SQLHENV environment)
 {
@@ -292,6 +302,7 @@ sqlsrv_conn* core_sqlsrv_connect( _In_ sqlsrv_context& henv_cp, _In_ sqlsrv_cont
     SQLHANDLE temp_conn_h;
     core::SQLAllocHandle( SQL_HANDLE_DBC, *henv, &temp_conn_h );
     conn = conn_factory( temp_conn_h, err, driver );
+    conn->environment = henv->handle();
     conn->token_pool = is_pooled ? henv->handle() : SQL_NULL_HENV;
     conn->set_func( driver_func );
 
@@ -579,24 +590,36 @@ void core_sqlsrv_close( _Inout_opt_ sqlsrv_conn* conn )
     if( conn == NULL )
         return;
 
-    try {
-
-        // rollback any transaction in progress (we don't care about the return result)
-        core::SQLEndTran( SQL_HANDLE_DBC, conn, SQL_ROLLBACK );
-    }
-    catch( core::CoreException& ) {
+    // Teardown must not invoke a PHP error handler or the operational handle guard.
+    SQLRETURN rollback = ::SQLEndTran(SQL_HANDLE_DBC, conn->sqlsrv_context::handle(), SQL_ROLLBACK);
+    if (!SQL_SUCCEEDED(rollback)) {
         LOG( SEV_ERROR, "Transaction rollback failed when closing the connection." );
     }
 
     // disconnect from the server
-    SQLRETURN r = SQLDisconnect( conn->handle() );
+    SQLRETURN r = SQLDisconnect( conn->sqlsrv_context::handle() );
     if( !SQL_SUCCEEDED( r )) {
         LOG( SEV_ERROR, "Disconnect failed when closing the connection." );
     }
 
-    // free the connection handle
-    free_connection_handle(conn);
+    // A successful disconnect releases all associated native statements/descriptors.
+    sqlsrv_native_connection* bindings = conn->native_bindings;
+    if (bindings != nullptr && SQL_SUCCEEDED(r)) {
+        bindings->statements.clear();
+    }
 
+    // free the connection handle
+    bool released = free_connection_handle(conn);
+
+    if (bindings != nullptr) {
+        if (bindings->statements.empty() && released) {
+            delete bindings;
+        } else {
+            sqlsrv_retain_native_connection(bindings);
+            LOG(SEV_ERROR, "Retaining unresolved native parameter bindings after connection close.");
+        }
+        conn->native_bindings = nullptr;
+    }
     sqlsrv_free( conn );
 }
 

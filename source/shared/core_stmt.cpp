@@ -151,6 +151,12 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     // initialize the field cache
     array_init(&field_cache);
     core::sqlsrv_zend_hash_init(*conn, Z_ARRVAL(field_cache), 5 /* # of buckets */, field_cache_dtor, 0 /*persistent*/);
+
+    if (conn->native_bindings == nullptr) {
+        conn->native_bindings = new sqlsrv_native_connection(conn->handle(), conn->environment);
+    }
+    binding_connection = conn->native_bindings;
+    native_bindings = binding_connection->add_statement(handle);
 }
 
 // desctructor for sqlsrv statement.
@@ -168,9 +174,158 @@ sqlsrv_stmt::~sqlsrv_stmt( void )
     // clean up metadata
     clean_up_results_metadata();
 
-    invalidate();
+    release_bound_handle();
     zval_ptr_dtor( &col_cache );
     zval_ptr_dtor( &field_cache );
+}
+
+SQLHANDLE sqlsrv_stmt::handle(void) const
+{
+    CHECK_CUSTOM_ERROR(retired, const_cast<sqlsrv_stmt*>(this), SQLSRV_ERROR_STATEMENT_RETIRED) {
+        throw core::CoreException();
+    }
+    CHECK_CUSTOM_ERROR(binding_connection->cleanup_failed, const_cast<sqlsrv_stmt*>(this),
+        SQLSRV_ERROR_CONNECTION_UNAVAILABLE) {
+        throw core::CoreException();
+    }
+    return sqlsrv_context::handle();
+}
+
+void sqlsrv_stmt::clear_bindings()
+{
+    for (auto& parameter : params_container.input_params) {
+        parameter.second->detach_binding();
+    }
+    for (auto& parameter : params_container.output_params) {
+        parameter.second->detach_binding();
+    }
+    binding_parameters.clear();
+    native_bindings->bindings.clear();
+}
+
+void sqlsrv_stmt::reset_bindings()
+{
+    handle();
+    SQLRETURN r = SQL_SUCCESS;
+    if (native_bindings->parameter_focus) {
+        r = ::SQLSetStmtAttr(native_bindings->handle, SQL_SOPT_SS_PARAM_FOCUS, nullptr, SQL_IS_INTEGER);
+    }
+    if (SQL_SUCCEEDED(r)) {
+        r = ::SQLFreeStmt(native_bindings->handle, SQL_RESET_PARAMS);
+    }
+    if (!SQL_SUCCEEDED(r)) {
+        CHECK_SQL_ERROR_OR_WARNING(r, this, nullptr) {}
+        retire();
+        throw core::CoreException();
+    }
+    native_bindings->parameter_focus = false;
+    clear_bindings();
+}
+
+void sqlsrv_stmt::begin_binding_pass()
+{
+    handle();
+    if (!binding_pass_active) {
+        if (!native_bindings->bindings.empty()) {
+            reset_bindings();
+        }
+        binding_pass_active = true;
+    }
+}
+
+void sqlsrv_stmt::retire()
+{
+    retired = true;
+    executed = false;
+    data_pending = false;
+    past_next_result_end = true;
+    binding_pass_active = false;
+    detach_handle();
+    if (native_bindings->handle != SQL_NULL_HANDLE) {
+        SQLRETURN r = release_native_handle();
+        if (SQL_SUCCEEDED(r)) {
+            clear_bindings();
+        } else {
+            binding_connection->cleanup_failed = true;
+            LOG(SEV_ERROR, "Failed to release a retired statement; retaining native bindings (ODBC return code %1!d!).", r);
+        }
+    }
+}
+
+void sqlsrv_stmt::abort_execution(bool preserve_output)
+{
+    if (preserve_output) {
+        for (auto& parameter : params_container.output_params) {
+            sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>(parameter.second);
+            if (output != nullptr) {
+                output->preserve_output_buffer();
+            }
+        }
+    }
+    executed = false;
+    data_pending = false;
+    binding_pass_active = false;
+    if (!retired && native_bindings->handle != SQL_NULL_HANDLE) {
+        SQLRETURN r = ::SQLCancel(native_bindings->handle);
+        if (!SQL_SUCCEEDED(r)) {
+            LOG(SEV_ERROR, "Failed to cancel parameter execution (ODBC return code %1!d!).", r);
+        }
+        if (native_bindings->parameter_focus) {
+            r = ::SQLSetStmtAttr(native_bindings->handle, SQL_SOPT_SS_PARAM_FOCUS, nullptr, SQL_IS_INTEGER);
+        } else {
+            r = SQL_SUCCESS;
+        }
+        if (SQL_SUCCEEDED(r)) {
+            r = ::SQLFreeStmt(native_bindings->handle, SQL_RESET_PARAMS);
+        }
+        if (SQL_SUCCEEDED(r)) {
+            native_bindings->parameter_focus = false;
+            clear_bindings();
+        } else {
+            LOG(SEV_ERROR, "Failed to detach parameter bindings (ODBC return code %1!d!).", r);
+            retire();
+        }
+    }
+    // Native bindings, including failed-release storage, do not depend on these PHP objects.
+    free_param_data();
+}
+
+SQLRETURN sqlsrv_stmt::release_native_handle()
+{
+    if (native_bindings->handle == SQL_NULL_HANDLE) {
+        return SQL_SUCCESS;
+    }
+    SQLRETURN r = ::SQLFreeHandle(SQL_HANDLE_STMT, native_bindings->handle);
+    if (!SQL_SUCCEEDED(r)) {
+        // An unfinished data-at-execution request must be cancelled before disposal.
+        LOG(SEV_WARNING, "Statement release failed; cancelling before one release retry (ODBC return code %1!d!).", r);
+        SQLRETURN cancel = ::SQLCancel(native_bindings->handle);
+        if (!SQL_SUCCEEDED(cancel)) {
+            LOG(SEV_ERROR, "Failed to cancel a statement during disposal (ODBC return code %1!d!).", cancel);
+        }
+        r = ::SQLFreeHandle(SQL_HANDLE_STMT, native_bindings->handle);
+    }
+    if (SQL_SUCCEEDED(r)) {
+        native_bindings->handle = SQL_NULL_HANDLE;
+    }
+    return r;
+}
+
+void sqlsrv_stmt::release_bound_handle()
+{
+    detach_handle();
+    if (native_bindings == nullptr) {
+        return;
+    }
+    SQLRETURN r = release_native_handle();
+    if (SQL_SUCCEEDED(r)) {
+        clear_bindings();
+        binding_connection->remove_statement(native_bindings);
+    } else {
+        binding_connection->cleanup_failed = true;
+        LOG(SEV_ERROR, "Failed to release statement handle; retaining native bindings (ODBC return code %1!d!).", r);
+    }
+    native_bindings = nullptr;
 }
 
 
@@ -374,6 +529,7 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
                              _In_ SQLSRV_PHPTYPE php_out_type, _Inout_ SQLSRV_ENCODING encoding, _Inout_ SQLSMALLINT sql_type, _Inout_ SQLULEN column_size,
                              _Inout_ SQLSMALLINT decimal_digits, _Inout_opt_ sqlsrv_string_declaration* declaration)
 {
+    stmt->begin_binding_pass();
     // check is only < because params are 0 based
     CHECK_CUSTOM_ERROR(param_num >= SQL_SERVER_MAX_PARAMS, stmt, SQLSRV_ERROR_MAX_PARAMS_EXCEEDED, param_num + 1, NULL) {
         throw core::CoreException();
@@ -519,8 +675,7 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
         }
     }
     catch( core::CoreException& e ){
-        stmt->free_param_data();
-        SQLFreeStmt( stmt->handle(), SQL_RESET_PARAMS );
+        stmt->abort_execution();
         throw e;
     }
 }
@@ -535,8 +690,15 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
 SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_len) const char* sql, _In_ int sql_len )
 {
     SQLRETURN r = SQL_ERROR;
+    bool execution_started = false;
 
     try {
+
+    stmt->begin_binding_pass();
+    stmt->binding_pass_active = false;
+    stmt->data_pending = false;
+    stmt->params_container.current_param = nullptr;
+    stmt->params_container.advance_param = true;
 
     // close the stream to release the resource
     close_active_stream( stmt );
@@ -559,11 +721,15 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
                 throw core::CoreException();
             }
         }
+        execution_started = true;
         r = core::SQLExecDirectW( stmt, wsql_string );
     }
     else {
+        execution_started = true;
         r = core::SQLExecute( stmt );
     }
+
+    stmt->data_pending = (r == SQL_NEED_DATA);
 
     // if data is needed (streams were bound) and they should be sent at execute time, then do so now
     if( r == SQL_NEED_DATA && stmt->send_streams_at_exec ) {
@@ -574,7 +740,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     stmt->executed = true;
 
     // if all the data has been sent and no data was returned then finalize the output parameters
-    if( stmt->send_streams_at_exec && ( r == SQL_NO_DATA || !core_sqlsrv_has_any_result( stmt ))) {
+    if( !stmt->data_pending && ( r == SQL_NO_DATA || !core_sqlsrv_has_any_result( stmt ))) {
         stmt->params_container.finalize_output_parameters();
     }
 
@@ -584,11 +750,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
 
         // if the statement executed but failed in a subsequent operation before returning,
         // we need to remove all the parameters and cancel the statement
-        stmt->params_container.clean_up_param_data();
-        if( stmt->executed ) {
-            SQLCancel( stmt->handle() );
-            // stmt->executed = false; should this be reset if something fails?
-        }
+        stmt->abort_execution(execution_started);
 
         throw e;
     }
@@ -1255,6 +1417,10 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
     bool bMore = false;
 
     try {
+        stmt->handle();
+        if (!stmt->data_pending) {
+            return false;
+        }
         if (get_all) {
             // send stream data all at once (so no more after this)
             stmt->params_container.send_all_packets(stmt);
@@ -1263,13 +1429,15 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
         }
 
         if (!bMore) {
+            stmt->data_pending = false;
             // All resources parameters are sent, so it's time to clean up
             stmt->params_container.clean_up_param_data(true);
+            if (!get_all && !core_sqlsrv_has_any_result(stmt)) {
+                stmt->params_container.finalize_output_parameters();
+            }
         }
     } catch (core::CoreException& e) {
-        stmt->free_param_data();
-        SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
-        SQLCancel(stmt->handle());
+        stmt->abort_execution(stmt->data_pending);
         throw e;
     }
 
@@ -2224,6 +2392,7 @@ int round_up_decimal_numbers(_Inout_ char* buffer, _In_ int decimal_pos, _In_ in
 //
 void sqlsrv_param::release_data()
 {
+    detach_binding();
     if (Z_TYPE(placeholder_z) == IS_STRING) {
         zend_string_release(Z_STR(placeholder_z));
     }
@@ -2234,6 +2403,16 @@ void sqlsrv_param::release_data()
     param_stream = NULL;
     num_bytes_read = 0;
     param_ptr_z = NULL;
+    buffer_capacity = 0;
+}
+
+void sqlsrv_param::detach_binding()
+{
+    if (binding_stmt != nullptr) {
+        binding_stmt->binding_parameters.erase(binding);
+    }
+    binding = nullptr;
+    binding_stmt = nullptr;
 }
 
 void sqlsrv_param::copy_param_meta_ae(_Inout_ zval* param_z, _In_ param_meta_data& meta)
@@ -2314,6 +2493,7 @@ void sqlsrv_param::process_null_param(_Inout_ zval* /*param_z*/)
     }
     buffer = NULL;
     buffer_length = 0;
+    buffer_capacity = 0;
     strlen_or_indptr = SQL_NULL_DATA;
 }
 
@@ -2332,6 +2512,7 @@ void sqlsrv_param::process_bool_param(_Inout_ zval* param_z)
     convert_to_long(param_z);
     buffer = &param_z->value;
     buffer_length = sizeof(Z_LVAL_P(param_z));
+    buffer_capacity = sizeof(Z_LVAL_P(param_z));
     strlen_or_indptr = buffer_length;
 }
 
@@ -2360,6 +2541,7 @@ void sqlsrv_param::process_long_param(_Inout_ zval* param_z)
     // Ignore column_size and decimal_digits because they will be inferred by ODBC
     buffer = &param_z->value;
     buffer_length = sizeof(Z_LVAL_P(param_z));
+    buffer_capacity = sizeof(Z_LVAL_P(param_z));
     strlen_or_indptr = buffer_length;
 }
 
@@ -2375,6 +2557,7 @@ void sqlsrv_param::process_double_param(_Inout_ zval* param_z)
 
     buffer = &param_z->value;
     buffer_length = sizeof(Z_DVAL_P(param_z));
+    buffer_capacity = sizeof(Z_DVAL_P(param_z));
     strlen_or_indptr = buffer_length;
 }
 
@@ -2477,9 +2660,11 @@ void sqlsrv_param::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval*
         // Bind the wide string in placeholder_z
         buffer = Z_STRVAL(placeholder_z);
         buffer_length = Z_STRLEN(placeholder_z);
+        buffer_capacity = Z_STRLEN(placeholder_z) + 1;
     } else {
         buffer = Z_STRVAL_P(param_z);
         buffer_length = Z_STRLEN_P(param_z);
+        buffer_capacity = Z_STRLEN_P(param_z) + 1;
     }
 
     strlen_or_indptr = buffer_length;
@@ -2644,6 +2829,7 @@ void sqlsrv_param::process_object_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval*
 
     buffer = Z_STRVAL(placeholder_z);
     buffer_length = Z_STRLEN(placeholder_z) - 1;
+    buffer_capacity = Z_STRLEN(placeholder_z) + 1;
     strlen_or_indptr = buffer_length;
 }
 
@@ -2653,7 +2839,51 @@ void sqlsrv_param::bind_param(_Inout_ sqlsrv_stmt* stmt)
         strlen_or_indptr = SQL_NULL_DATA;
     }
 
-    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits, buffer, buffer_length, &strlen_or_indptr);
+    bool token = strlen_or_indptr == SQL_DATA_AT_EXEC && sql_data_type != SQL_SS_TABLE;
+    CHECK_CUSTOM_ERROR(!token && buffer != nullptr &&
+        (buffer_length < 0 && !(sql_data_type == SQL_SS_TABLE && buffer_length == SQL_NTS)),
+        stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+        throw core::CoreException();
+    }
+    std::unique_ptr<sqlsrv_native_binding> owner(new sqlsrv_native_binding(strlen_or_indptr));
+    if (!token && buffer != nullptr) {
+        size_t capacity = buffer_length == SQL_NTS ? buffer_capacity : static_cast<size_t>(buffer_length);
+        CHECK_CUSTOM_ERROR(capacity > SIZE_MAX - sizeof(SQLWCHAR), stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+            throw core::CoreException();
+        }
+        owner->bytes.resize(capacity + sizeof(SQLWCHAR), 0);
+    }
+    detach_binding();
+    binding = owner.get();
+    binding_stmt = stmt;
+    stmt->native_bindings->bindings.push_back(std::move(owner));
+    stmt->binding_parameters.emplace(binding, this);
+    update_binding(stmt);
+    SQLPOINTER value = token ? static_cast<SQLPOINTER>(binding) :
+        (buffer == nullptr ? nullptr : binding->bytes.data());
+    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type,
+        column_size, decimal_digits, value, buffer_length, &binding->indicator);
+}
+
+void sqlsrv_param::update_binding(_Inout_ sqlsrv_stmt* stmt)
+{
+    if (binding == nullptr) {
+        return;
+    }
+    binding->indicator = strlen_or_indptr;
+    if (buffer == nullptr || binding->bytes.empty()) {
+        return;
+    }
+    size_t count = direction == SQL_PARAM_OUTPUT ? buffer_capacity :
+        (strlen_or_indptr >= 0 ? static_cast<size_t>(strlen_or_indptr) :
+            (sql_data_type == SQL_SS_TABLE && buffer_length == SQL_NTS ? buffer_capacity : 0));
+    CHECK_CUSTOM_ERROR(count > buffer_capacity || count > binding->bytes.size(),
+        stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+        throw core::CoreException();
+    }
+    if (count != 0) {
+        memcpy(binding->bytes.data(), buffer, count);
+    }
 }
 
 void sqlsrv_param::init_data_from_zval(_Inout_ sqlsrv_stmt* stmt)
@@ -2756,10 +2986,23 @@ bool sqlsrv_param::send_data_packet(_Inout_ sqlsrv_stmt* stmt)
     } // NOT EOF
 }
 
+void sqlsrv_param_inout::release_data()
+{
+    if (!Z_ISUNDEF(output_reference)) {
+        zval_ptr_dtor(&output_reference);
+        ZVAL_UNDEF(&output_reference);
+    }
+    sqlsrv_param::release_data();
+}
+
 bool sqlsrv_param_inout::prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z)
 {
     // Save the output param reference now
-    param_ptr_z = param_ref;
+    if (!Z_ISUNDEF(output_reference)) {
+        zval_ptr_dtor(&output_reference);
+    }
+    ZVAL_COPY(&output_reference, param_ref);
+    param_ptr_z = &output_reference;
 
     int type = Z_TYPE_P(param_z);
     was_null = (type == IS_NULL);
@@ -2907,6 +3150,7 @@ void sqlsrv_param_inout::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_
     // Since this is an output string, assure there is enough space to hold the requested size and
     // update all the variables accordingly (param_z, buffer, buffer_length, and strlen_or_indptr)
     resize_output_string_buffer(param_z, is_numeric_type);
+    buffer_capacity = Z_STRLEN_P(param_z) + 1;
     if (is_numeric_type) {
         encoding = SQLSRV_ENCODING_CHAR;
     }
@@ -2934,6 +3178,30 @@ void sqlsrv_param_inout::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_
 }
 #pragma warning(pop)
 
+void sqlsrv_param_inout::preserve_output_buffer()
+{
+    if (param_ptr_z == nullptr || binding == nullptr) {
+        return;
+    }
+    zval* value_z = Z_REFVAL_P(param_ptr_z);
+    if (Z_TYPE_P(value_z) != param_php_type) {
+        LOG(SEV_WARNING, "Output parameter %1!d! changed type during failed execution; preserving the PHP value.", param_pos + 1);
+        return;
+    }
+    size_t size = param_php_type == IS_STRING ? Z_STRLEN_P(value_z) :
+        (param_php_type == IS_LONG ? sizeof(zend_long) : sizeof(double));
+    if (size > binding->bytes.size()) {
+        LOG(SEV_WARNING, "Output parameter %1!d! changed size during failed execution; preserving the PHP value.", param_pos + 1);
+        return;
+    }
+    // Preserve the raw partial write that direct Zend binding exposed on ODBC errors.
+    if (param_php_type == IS_STRING) {
+        core::sqlsrv_zval_stringl(value_z, reinterpret_cast<char*>(binding->bytes.data()), size);
+    } else {
+        memcpy(&value_z->value, binding->bytes.data(), size);
+    }
+}
+
 // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
 void sqlsrv_param_inout::finalize_output_value()
 {
@@ -2942,8 +3210,25 @@ void sqlsrv_param_inout::finalize_output_value()
     }
 
     zval* value_z = Z_REFVAL_P(param_ptr_z);
+    if (binding != nullptr) {
+        strlen_or_indptr = binding->indicator;
+        size_t size = param_php_type == IS_LONG ? sizeof(zend_long) :
+            (param_php_type == IS_DOUBLE ? sizeof(double) : 0);
+        CHECK_CUSTOM_ERROR(size > binding->bytes.size(), stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+            throw core::CoreException();
+        }
+        if (size != 0) {
+            zval_ptr_dtor(value_z);
+            if (param_php_type == IS_LONG) {
+                ZVAL_LONG(value_z, 0);
+            } else {
+                ZVAL_DOUBLE(value_z, 0.0);
+            }
+            memcpy(&value_z->value, binding->bytes.data(), size);
+        }
+    }
 
-    switch (Z_TYPE_P(value_z)) {
+    switch (param_php_type) {
     case IS_STRING:
         finalize_output_string();
         break;
@@ -2983,13 +3268,17 @@ void sqlsrv_param_inout::finalize_output_value()
     }
 
     value_z = NULL;
-    param_ptr_z = NULL; // Do not keep the reference now that the output param has been processed
+    // SQLMoreResults may still update native outputs after an early no-row result.
 }
 
 // A helper method called by finalize_output_value() to finalize output string parameters
 void sqlsrv_param_inout::finalize_output_string()
 {
     zval* value_z = Z_REFVAL_P(param_ptr_z);
+    if (Z_TYPE_P(value_z) != IS_STRING) {
+        zval_ptr_dtor(value_z);
+        ZVAL_EMPTY_STRING(value_z);
+    }
 
     // Adjust the length of the string to the value returned by SQLBindParameter in the strlen_or_indptr argument
     if (strlen_or_indptr == 0) {
@@ -2997,14 +3286,14 @@ void sqlsrv_param_inout::finalize_output_string()
         return;
     }
     if (strlen_or_indptr == SQL_NULL_DATA) {
-        zend_string_release(Z_STR_P(value_z));
+        zval_ptr_dtor(value_z);
         ZVAL_NULL(value_z);
         return;
     }
 
     // If there was more to output than buffer size to hold it, then throw a truncation error
     SQLLEN str_len = strlen_or_indptr;
-    char* str = Z_STRVAL_P(value_z);
+    char* str = binding == nullptr ? Z_STRVAL_P(value_z) : reinterpret_cast<char*>(binding->bytes.data());
     int null_size = 0;
 
     switch (encoding) {
@@ -3272,9 +3561,18 @@ void sqlsrv_param_tvp::release_data()
     sqlsrv_param::release_data();
 }
 
+void sqlsrv_param_tvp::detach_binding()
+{
+    for (auto& column : tvp_columns) {
+        column.second->detach_binding();
+    }
+    sqlsrv_param::detach_binding();
+}
+
 void sqlsrv_param_tvp::process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z)
 {
     if (sql_data_type == SQL_SS_TABLE) {
+        release_data();
         // This is a table-valued parameter
         param_php_type = IS_ARRAY;
         c_data_type = SQL_C_DEFAULT;
@@ -3336,13 +3634,14 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
     // Save the TVP type name for SQLSetDescField later
     buffer = ZSTR_VAL(tvp_name);
     buffer_length = SQL_NTS;
+    buffer_capacity = ZSTR_LEN(tvp_name) + 1;
 
     // Check if schema is provided by the user
     if (zend_hash_move_forward_ex(inputs_ht, &pos) == SUCCESS) {
         zval *schema_z = zend_hash_get_current_data_ex(inputs_ht, &pos);
         if (schema_z != NULL && Z_TYPE_P(schema_z) == IS_STRING) {
             schema_name = Z_STR_P(schema_z);
-            ZVAL_NEW_STR(&placeholder_z, schema_name);
+            ZVAL_STR_COPY(&placeholder_z, schema_name);
         }
     }
 
@@ -3417,6 +3716,7 @@ void sqlsrv_param_tvp::process_param_column_value(_Inout_ sqlsrv_stmt* stmt)
     case IS_LONG:
     case IS_DOUBLE:
         sqlsrv_param::process_param(stmt, data_z);
+        ZVAL_COPY_VALUE(&placeholder_z, data_z);
         buffer = &placeholder_z.value;      // use placeholder zval for binding later
         break;
     case IS_RESOURCE:
@@ -3486,7 +3786,7 @@ void sqlsrv_param_tvp::process_null_param_value(_Inout_ sqlsrv_stmt* stmt)
 
 void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
 {
-    core::SQLBindParameter(stmt, param_pos + 1, direction, c_data_type, sql_data_type, column_size, decimal_digits, buffer, buffer_length, &strlen_or_indptr);
+    sqlsrv_param::bind_param(stmt);
 
     // No need to continue if this is one of the constituent columns of the table-valued parameter
     if (sql_data_type != SQL_SS_TABLE) {
@@ -3530,13 +3830,14 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
     // Register this object first using SQLSetDescField() for sending TVP data post execution
     SQLHDESC desc;
     core::SQLGetStmtAttr(stmt, SQL_ATTR_APP_PARAM_DESC, &desc, 0, 0);
-    SQLRETURN r = ::SQLSetDescField(desc, param_pos + 1, SQL_DESC_DATA_PTR, reinterpret_cast<SQLPOINTER>(this), 0);
+    SQLRETURN r = ::SQLSetDescField(desc, param_pos + 1, SQL_DESC_DATA_PTR, binding, 0);
     CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
         throw core::CoreException();
     }
 
     // First set focus on this parameter
     size_t ordinal = param_pos + 1;
+    stmt->native_bindings->parameter_focus = true;
     core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(ordinal), SQL_IS_INTEGER);
 
     // Bind the TVP columns
@@ -3588,12 +3889,13 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
 
     // Reset focus
     core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(0), SQL_IS_INTEGER);
+    stmt->native_bindings->parameter_focus = false;
 }
 
 // For each of the constituent columns of the table-valued parameter, check its PHP type
 // For pure scalar types, map the cell value (based on current_row and ordinal) to the
 // member placeholder_z
-void sqlsrv_param_tvp::populate_cell_placeholder(_Inout_ sqlsrv_stmt* /*stmt*/, _In_ int ordinal)
+void sqlsrv_param_tvp::populate_cell_placeholder(_Inout_ sqlsrv_stmt* stmt, _In_ int ordinal)
 {
     if (sql_data_type == SQL_SS_TABLE || ordinal >= num_rows) {
         return;
@@ -3641,6 +3943,7 @@ void sqlsrv_param_tvp::populate_cell_placeholder(_Inout_ sqlsrv_stmt* /*stmt*/, 
             }
         }
         current_row++;
+        update_binding(stmt);
         break;
     default:
         // Do nothing for non-scalar types
@@ -3780,6 +4083,7 @@ void sqlsrv_param_tvp::send_string_data_in_batches(_Inout_ sqlsrv_stmt* stmt, _I
 void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = false*/)
 {
     current_param = NULL;
+    advance_param = true;
     remove_params(input_params);
     if (!only_input) {
         remove_params(output_params);
@@ -3829,13 +4133,21 @@ bool sqlsrv_params_container::get_next_parameter(_Inout_ sqlsrv_stmt* stmt)
         return false;
     } else if (r == SQL_NEED_DATA) {
         if (param != NULL) {
-            current_param = reinterpret_cast<sqlsrv_param*>(param);
-            SQLSRV_ASSERT(current_param != NULL, "sqlsrv_params_container::get_next_parameter - The parameter requested is missing!");
+            auto requested = stmt->binding_parameters.find(static_cast<sqlsrv_native_binding*>(param));
+            CHECK_CUSTOM_ERROR(requested == stmt->binding_parameters.end(), stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+                throw core::CoreException();
+            }
+            current_param = requested->second;
             current_param->init_data_from_zval(stmt);
         } else {
-            // Do not reset current_param when param is NULL, because
-            // it means that data is expected from the existing current_param
+            // A NULL token continues the previous TVP row/cell request.
+            CHECK_CUSTOM_ERROR(current_param == nullptr, stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+                throw core::CoreException();
+            }
         }
+    }
+    CHECK_CUSTOM_ERROR(r != SQL_NEED_DATA, stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+        throw core::CoreException();
     }
 
     return true;
@@ -3844,22 +4156,15 @@ bool sqlsrv_params_container::get_next_parameter(_Inout_ sqlsrv_stmt* stmt)
 // The following helper method sends one stream packet at a time, if available
 bool sqlsrv_params_container::send_next_packet(_Inout_ sqlsrv_stmt* stmt)
 {
-    if (current_param == NULL) {
-        // If current_stream is NULL, either this is the first time checking or the previous parameter
-        // is done. In either case, MUST call get_next_parameter() to see if there is any more
-        // parameter requested by ODBC. Otherwise, "Function sequence error" will result, meaning the
-        // ODBC functions are called out of the order required by the ODBC Specification
+    if (advance_param) {
         if (get_next_parameter(stmt) == false) {
             return false;
         }
+        advance_param = false;
     }
 
-    // The helper method send_stream_packet() returns false when EOF is reached
-    if (current_param && current_param->send_data_packet(stmt) == false) {
-        // Now that EOF has been reached, reset current_param for next round
-        // Bear in mind that SQLParamData might request the same stream resource again
-        current_param = NULL;
-    }
+    // Packet completion requests another ODBC token; it does not discard TVP context.
+    advance_param = !current_param->send_data_packet(stmt);
 
     // Returns true regardless such that either get_next_parameter() will be called or next packet will be sent
     return true;

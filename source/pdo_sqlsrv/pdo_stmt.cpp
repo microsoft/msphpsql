@@ -500,7 +500,8 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
     // uncommitted implicit transactions, leading to silent data loss.
     // This can occur when triggers, SET STATISTICS, or SET NOCOUNT OFF
     // generate additional result sets beyond the primary result.
-    if (driver_stmt->executed && !driver_stmt->past_next_result_end) {
+    if (driver_stmt->executed && !driver_stmt->past_next_result_end &&
+        !driver_stmt->retired && !driver_stmt->binding_connection->cleanup_failed) {
         close_active_stream(driver_stmt);
         SQLRETURN r = SQL_SUCCESS;
         while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
@@ -1197,6 +1198,7 @@ int pdo_sqlsrv_stmt_get_col_meta( _Inout_ pdo_stmt_t *stmt, _In_ zend_long colno
 
         sqlsrv_stmt* driver_stmt = static_cast<sqlsrv_stmt*>( stmt->driver_data );
         SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_get_col_meta: stmt->driver_data was null");
+        driver_stmt->handle();
 
         // Based on PDOStatement::getColumnMeta API, this should return FALSE
         // if the requested column does not exist in the result set, or if
@@ -1394,6 +1396,10 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                 }
                 break;
             case PDO_PARAM_EVT_FREE:
+                // Output adapters own their reference, not the address of this PDO record.
+                if (stmt->driver_data != nullptr) {
+                    static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data)->binding_pass_active = false;
+                }
                 break;
             // bind the parameter in the core layer
             case PDO_PARAM_EVT_EXEC_PRE:
@@ -1635,6 +1641,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
     }
     catch( core::CoreException& ) {
 
+        if (stmt->driver_data != nullptr) {
+            static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data)->binding_pass_active = false;
+        }
         return 0;
     }
     catch( ... ) {
