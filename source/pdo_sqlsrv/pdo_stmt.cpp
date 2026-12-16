@@ -1398,7 +1398,17 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
             case PDO_PARAM_EVT_FREE:
                 // Output adapters own their reference, not the address of this PDO record.
                 if (stmt->driver_data != nullptr) {
-                    static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data)->binding_pass_active = false;
+                    pdo_sqlsrv_stmt* freed_stmt = static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
+                    freed_stmt->binding_pass_active = false;
+                    // A replaced binding must not write a late result into the user's variable
+                    // (e.g. when the previous execution is drained by the next execute()).
+                    if (param->is_param && param->paramno >= 0) {
+                        sqlsrv_param_inout* replaced = dynamic_cast<sqlsrv_param_inout*>(
+                            freed_stmt->params_container.find_param(static_cast<SQLUSMALLINT>(param->paramno), false));
+                        if (replaced != nullptr) {
+                            replaced->release_output_reference();
+                        }
+                    }
                 }
                 break;
             // bind the parameter in the core layer
