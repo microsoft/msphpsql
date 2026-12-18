@@ -375,6 +375,7 @@ pdo_sqlsrv_stmt::~pdo_sqlsrv_stmt( void )
 // Returns 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_close_cursor( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -527,6 +528,7 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
 // 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_execute( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -1298,6 +1300,7 @@ int pdo_sqlsrv_stmt_get_col_meta( _Inout_ pdo_stmt_t *stmt, _In_ zend_long colno
 // 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_next_rowset( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -1366,6 +1369,7 @@ int pdo_sqlsrv_stmt_next_rowset( _Inout_ pdo_stmt_t *stmt )
 int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                                _Inout_ struct pdo_bound_param_data *param, _In_ enum pdo_param_event event_type)
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
 
     try {

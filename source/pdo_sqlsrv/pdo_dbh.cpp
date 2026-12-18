@@ -919,6 +919,7 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
 // # of rows affected, -1 for an error.
 zend_long pdo_sqlsrv_dbh_do(_Inout_ pdo_dbh_t *dbh, _In_ const zend_string *sql)
 {
+    output_discard_scope discard_scope;
     PDO_RESET_DBH_ERROR;
     PDO_VALIDATE_CONN;
     PDO_LOG_DBH_ENTRY;

@@ -3226,20 +3226,41 @@ void sqlsrv_param_inout::preserve_output_buffer()
     }
 }
 
-// Replaced output values are destroyed only after finalization completes, because a PHP destructor
-// may free the statement while its bindings are still being updated.
+// Replaced output values are destroyed only when the outermost output_discard_scope ends, because a PHP
+// destructor may free the statement while the calling API function is still using it.
 namespace {
-thread_local std::vector<zval>* deferred_output_values = nullptr;
+thread_local std::vector<zval> deferred_output_values;
+thread_local unsigned discard_scope_depth = 0;
 
 void discard_output_value(zval* value_z)
 {
-    if (deferred_output_values != nullptr && Z_REFCOUNTED_P(value_z)) {
-        deferred_output_values->push_back(*value_z);
+    if (discard_scope_depth > 0 && Z_REFCOUNTED_P(value_z)) {
+        deferred_output_values.push_back(*value_z);
         ZVAL_UNDEF(value_z);
     } else {
         zval_ptr_dtor(value_z);
     }
 }
+}
+
+output_discard_scope::output_discard_scope()
+{
+    ++discard_scope_depth;
+}
+
+output_discard_scope::~output_discard_scope()
+{
+    if (--discard_scope_depth > 0) {
+        return;
+    }
+    // A destructor may run API calls that queue more values, so drain until empty.
+    ++discard_scope_depth;
+    while (!deferred_output_values.empty()) {
+        zval value = deferred_output_values.back();
+        deferred_output_values.pop_back();
+        zval_ptr_dtor(&value);
+    }
+    --discard_scope_depth;
 }
 
 // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
@@ -4196,18 +4217,7 @@ void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = f
 // If a NULL was returned by SQL Server to any output parameter, set the parameter to NULL as well
 void sqlsrv_params_container::finalize_output_parameters()
 {
-    struct deferred_scope {
-        std::vector<zval> values;
-        std::vector<zval>* previous;
-        deferred_scope() : previous(deferred_output_values) { deferred_output_values = &values; }
-        ~deferred_scope()
-        {
-            deferred_output_values = previous;
-            for (zval& value : values) {
-                zval_ptr_dtor(&value);
-            }
-        }
-    } scope;
+    output_discard_scope scope;
     std::map<SQLUSMALLINT, sqlsrv_param*>::iterator it;
     for (it = output_params.begin(); it != output_params.end(); ++it) {
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);

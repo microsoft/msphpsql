@@ -1267,6 +1267,7 @@ PHP_FUNCTION( sqlsrv_prepare )
 
 PHP_FUNCTION( sqlsrv_query )
 {
+    output_discard_scope discard_scope;
 
     LOG_FUNCTION( "sqlsrv_query" );
 

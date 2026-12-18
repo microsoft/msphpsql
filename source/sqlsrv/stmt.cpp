@@ -277,6 +277,7 @@ sqlsrv_phptype ss_sqlsrv_stmt::sql_type_to_php_type( _In_ SQLINTEGER sql_type, _
 
 PHP_FUNCTION( sqlsrv_execute )
 {
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_execute" );
 
     ss_sqlsrv_stmt* stmt = NULL;
@@ -561,6 +562,7 @@ PHP_FUNCTION( sqlsrv_field_metadata )
 
 PHP_FUNCTION( sqlsrv_next_result )
 {
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_next_result" );
 
     ss_sqlsrv_stmt* stmt = NULL;
@@ -1008,6 +1010,7 @@ PHP_FUNCTION( sqlsrv_has_rows )
 
 PHP_FUNCTION( sqlsrv_send_stream_data )
 {
+    output_discard_scope discard_scope;
     sqlsrv_stmt* stmt = NULL;
 
     LOG_FUNCTION( "sqlsrv_send_stream_data" );

@@ -110,6 +110,27 @@ try {
     $stmt->closeCursor();
     unset($stmt);
 
+    // A later parameter failing while binding must not poison the statement for a corrected retry.
+    $stmt = $conn->prepare('SELECT ?, CAST(? AS varchar(10))');
+    $earlier = 5;
+    $stream = fopen('php://memory', 'r');
+    fclose($stream);
+    $stmt->bindParam(1, $earlier, PDO::PARAM_INT);
+    $stmt->bindParam(2, $stream, PDO::PARAM_LOB);
+    try {
+        $stmt->execute();
+        var_dump(false);
+    } catch (PDOException $e) {
+        var_dump(strpos($e->getMessage(), 'reading from a PHP stream') !== false);
+    }
+    $stream = fopen('php://memory', 'w+');
+    fwrite($stream, 'abc');
+    rewind($stream);
+    $stmt->execute();
+    var_dump($stmt->fetch(PDO::FETCH_NUM) === ['5', 'abc']);
+    $stmt->closeCursor();
+    unset($stmt);
+
     // Delivered outputs must not stay referenced by the statement once all results are consumed.
     $stmt = $conn->prepare('SELECT ?');
     $delivered = 'value';
@@ -128,6 +149,8 @@ try {
 }
 ?>
 --EXPECT--
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)

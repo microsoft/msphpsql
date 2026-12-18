@@ -28,10 +28,15 @@ $stmt = sqlsrv_prepare($conn, "{CALL $proc (?, ?, ?)}", [
 ], ['SendStreamParamsAtExec' => false]);
 var_dump(sqlsrv_execute($stmt));
 $result = true;
+$sends = 0;
 while ($result = sqlsrv_send_stream_data($stmt)) {
+    if (++$sends > 100) {
+        die("send loop did not terminate\n");
+    }
 }
 var_dump($result);
 var_dump($first);
+var_dump(bin2hex($second));
 $errors = sqlsrv_errors();
 echo ($errors && strpos($errors[0]['message'], 'right truncated') !== false) ? "truncation reported\n" : "no truncation error\n";
 
@@ -43,5 +48,6 @@ echo "Done\n";
 bool(true)
 bool(false)
 string(5) "hello"
+string(16) "6600610072002000"
 truncation reported
 Done

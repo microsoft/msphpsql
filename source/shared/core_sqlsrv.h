@@ -1868,6 +1868,16 @@ const size_t SQLSRV_CURSOR_BUFFERED = 0xfffffffeUL; // arbitrary number that doe
 // factory to create a statement
 typedef sqlsrv_stmt* (*driver_stmt_factory)( sqlsrv_conn* conn, SQLHANDLE h, error_callback e, void* drv );
 
+// Output values replaced while finalizing are destroyed only when the outermost scope ends, so a PHP
+// destructor cannot free a statement that an API function is still using. Declare one at the top of
+// every API function that can execute a statement, advance results or send stream data.
+struct output_discard_scope {
+    output_discard_scope();
+    ~output_discard_scope();
+    output_discard_scope(const output_discard_scope&) = delete;
+    output_discard_scope& operator=(const output_discard_scope&) = delete;
+};
+
 // *** statement functions ***
 sqlsrv_stmt* core_sqlsrv_create_stmt( _Inout_ sqlsrv_conn* conn, _In_ driver_stmt_factory stmt_factory, _In_opt_ HashTable* options_ht,
                                       _In_opt_ const stmt_option valid_stmt_opts[], _In_ error_callback const err, _In_opt_ void* driver );
