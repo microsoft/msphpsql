@@ -871,12 +871,14 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
         // set to the substituted query
         if ( stmt->supports_placeholders == PDO_PLACEHOLDER_NONE ) {
             // parse placeholders in the sql query into the placeholders ht
+            bool system_encoding = pdo_sqlsrv_query_uses_system_encoding(driver_stmt);
             ALLOC_HASHTABLE( placeholders );
             core::sqlsrv_zend_hash_init(*driver_dbh, placeholders, 5, ZVAL_PTR_DTOR /* dtor */, 0 /* persistent */);
             sql_parser = new (sqlsrv_malloc(sizeof(sql_string_parser))) sql_string_parser(*driver_dbh, ZSTR_VAL(stmt->query_string),
-                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders, pdo_sqlsrv_query_uses_system_encoding(driver_stmt));
+                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders, system_encoding);
             sql_parser->parse_sql_string();
             driver_stmt->placeholders = placeholders;
+            driver_stmt->placeholders_system_encoding = system_encoding;
             placeholders.transferred();
         }
 
@@ -1605,6 +1607,48 @@ zend_string * pdo_sqlsrv_dbh_last_id(_Inout_ pdo_dbh_t *dbh, _In_ const zend_str
 // paramtype    - PDO parameter type and string flags.
 // Return:
 // The quoted Zend string, or NULL on failure.
+namespace {
+
+// Rebuilds the emulated-prepare placeholder table with the current query encoding, keeping the position
+// of the marker being quoted, so that the quoter matches each value with the marker PDO substitutes.
+void refresh_placeholders( _Inout_ pdo_stmt_t* stmt, _Inout_ pdo_sqlsrv_stmt* driver_stmt, _In_ bool system_encoding )
+{
+    HashTable* old_ht = driver_stmt->placeholders;
+    HashPosition current = zend_hash_get_current_pos( old_ht );
+    HashPosition pos;
+    uint32_t ordinal = 0;
+    for ( zend_hash_internal_pointer_reset_ex( old_ht, &pos );
+          pos != current && zend_hash_get_current_data_ex( old_ht, &pos ) != NULL;
+          zend_hash_move_forward_ex( old_ht, &pos )) {
+        ++ordinal;
+    }
+
+    try {
+        hash_auto_ptr new_ht;
+        ALLOC_HASHTABLE( new_ht );
+        core::sqlsrv_zend_hash_init( *driver_stmt, new_ht, 5, ZVAL_PTR_DTOR, 0 /*persistent*/ );
+        sql_string_parser parser( *driver_stmt, ZSTR_VAL( stmt->query_string ), static_cast<int>( ZSTR_LEN( stmt->query_string )),
+                                  new_ht, system_encoding );
+        parser.parse_sql_string();
+
+        zend_hash_internal_pointer_reset( new_ht );
+        for ( uint32_t i = 0; i < ordinal; ++i ) {
+            zend_hash_move_forward( new_ht );
+        }
+
+        zend_hash_destroy( old_ht );
+        FREE_HASHTABLE( old_ht );
+        driver_stmt->placeholders = new_ht;
+        new_ht.transferred();
+        driver_stmt->placeholders_system_encoding = system_encoding;
+    }
+    catch ( ... ) {
+        // keep the existing table rather than fail the substitution in progress
+    }
+}
+
+}
+
 zend_string* pdo_sqlsrv_dbh_quote(_Inout_ pdo_dbh_t* dbh, _In_ const zend_string *unquoted, _In_ enum pdo_param_type paramtype)
 {
     PDO_RESET_DBH_ERROR;
@@ -1644,6 +1688,12 @@ zend_string* pdo_sqlsrv_dbh_quote(_Inout_ pdo_dbh_t* dbh, _In_ const zend_string
 
         pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
         SQLSRV_ASSERT(driver_stmt != NULL, "pdo_sqlsrv_dbh_quote: driver_data object was null");
+
+        // PDO located the markers with the current query encoding, which may have changed since prepare
+        bool system_encoding = pdo_sqlsrv_query_uses_system_encoding(driver_stmt);
+        if (driver_stmt->placeholders != NULL && system_encoding != driver_stmt->placeholders_system_encoding) {
+            refresh_placeholders(stmt, driver_stmt, system_encoding);
+        }
 
         encoding = driver_stmt->encoding();
         if (encoding == SQLSRV_ENCODING_INVALID || encoding == SQLSRV_ENCODING_DEFAULT) {

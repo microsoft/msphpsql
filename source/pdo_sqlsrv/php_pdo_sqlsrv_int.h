@@ -339,6 +339,7 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
         direct_query_subst_string( NULL ),
         direct_query_subst_string_len( 0 ),
         placeholders(NULL),
+        placeholders_system_encoding( false ),
         bound_column_param_types( NULL ),
         fetch_numeric( false ),
         fetch_datetime( false )
@@ -363,6 +364,7 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
     const char* direct_query_subst_string;    // if the query is direct, hold the substitution string if using named parameters
     size_t direct_query_subst_string_len;        // length of query string used for direct queries
     HashTable* placeholders;                    // hashtable of named placeholders to keep track of params ordering in emulate prepare
+    bool placeholders_system_encoding;          // query encoding the placeholders were located with
 
     pdo_param_type* bound_column_param_types;
     bool fetch_numeric;

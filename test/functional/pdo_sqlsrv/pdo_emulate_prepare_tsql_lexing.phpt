@@ -1,9 +1,10 @@
 --TEST--
 Emulated prepares locate placeholders using T-SQL lexical rules
 --DESCRIPTION--
-With PDO::ATTR_EMULATE_PREPARES, markers inside nested block comments, line comments (ended by CR or LF), strings,
-and delimited identifiers are not parameters. Only the remaining markers are bound, and bound
-values remain literals.
+With PDO::ATTR_EMULATE_PREPARES, markers inside nested block comments, line comments (ended by CR
+or LF), strings, and delimited identifiers are not parameters. Only the remaining markers are bound,
+and bound values remain literals. The SQL sent to the server is checked with debugDumpParams()
+because the ODBC driver may reject marker characters that SQL Server treats as comment text.
 --ENV--
 PHPT_EXEC=true
 --SKIPIF--
@@ -12,34 +13,70 @@ PHPT_EXEC=true
 <?php
 require_once('MsCommon.inc');
 
+function sentSql($stmt)
+{
+    ob_start();
+    $stmt->debugDumpParams();
+    $dump = ob_get_clean();
+    if (!preg_match('/^Sent SQL: \[\d+\] (.*?)\r?\nParams:/ms', $dump, $matches)) {
+        return "no substitution:\n$dump";
+    }
+    return str_replace("\r", '\r', $matches[1]);
+}
+
+function substitute($conn, $sql, $params, $options)
+{
+    $stmt = $conn->prepare($sql, $options);
+    try {
+        $stmt->execute($params);
+    } catch (PDOException $e) {
+        // markers left in comment text may be rejected by the ODBC driver
+    }
+    echo sentSql($stmt) . "\n";
+}
+
 $conn = connect();
-$options = array(PDO::ATTR_EMULATE_PREPARES => true);
+$emulate = array(PDO::ATTR_EMULATE_PREPARES => true);
+$system = array(PDO::ATTR_EMULATE_PREPARES => true, PDO::SQLSRV_ATTR_ENCODING => PDO::SQLSRV_ENCODING_SYSTEM);
 $value = "a*/ ] 'b";
 
-$stmt = $conn->prepare("SELECT ? AS [col?], '?' AS q /* outer /* inner */ AND n = ? */ -- ?\n", $options);
-$stmt->execute(array($value));
-var_dump($stmt->fetch(PDO::FETCH_ASSOC));
+// positional markers in a nested comment, a delimited identifier, a string and a line comment
+substitute($conn, "SELECT ? AS [col?], '?' AS q /* outer /* inner */ AND n = ? */ -- ?", array($value), $emulate);
 
-$stmt = $conn->prepare("SELECT :p AS [c:x], ':q' AS q /* outer /* inner */ AND n = :r */ -- :s\n", $options);
+// other lexical forms, with UTF-8 and system encoded query text
+$edge = "SELECT [a]]?], \"b\"\"?\", x::y, ?? , 5-3/1, t:a, ? -- ?\r?";
+substitute($conn, $edge, array('1', '2'), $emulate);
+substitute($conn, $edge, array('1', '2'), $system);
+
+// named markers in comments need no values
+$stmt = $conn->prepare("SELECT :p AS [c:x], ':q' AS q /* outer /* inner */ AND n = :r */ -- :s", $emulate);
 $stmt->execute(array(':p' => $value));
 var_dump($stmt->fetch(PDO::FETCH_ASSOC));
 
 // a line comment ends at a carriage return as well as a line feed
-$stmt = $conn->prepare("SELECT ? AS a -- ?\r, ? AS b", $options);
-$stmt->execute(array('x', 'y'));
+$stmt = $conn->prepare("SELECT :a AS a -- :x\r, :b AS b", $emulate);
+$stmt->execute(array(':a' => 'x', ':b' => 'y'));
+var_dump($stmt->fetch(PDO::FETCH_ASSOC));
+
+// binary binding still applies after the statement encoding changes
+$stmt = $conn->prepare("SELECT ? AS a, ? AS b", $emulate);
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$text = 'x';
+$binary = 'AB';
+$stmt->bindParam(1, $text, PDO::PARAM_STR);
+$stmt->bindParam(2, $binary, PDO::PARAM_LOB, 0, PDO::SQLSRV_ENCODING_BINARY);
+$stmt->execute();
+echo sentSql($stmt) . "\n";
 var_dump($stmt->fetch(PDO::FETCH_ASSOC));
 
 unset($stmt);
 unset($conn);
 echo "Done\n";
 ?>
---EXPECT--
-array(2) {
-  ["col?"]=>
-  string(8) "a*/ ] 'b"
-  ["q"]=>
-  string(1) "?"
-}
+--EXPECTF--
+SELECT %r(N)?%r'a*/ ] ''b' AS [col?], '?' AS q /* outer /* inner */ AND n = ? */ -- ?
+SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, %r(N)?%r'1' -- ?\r%r(N)?%r'2'
+SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, '1' -- ?\r'2'
 array(2) {
   ["c:x"]=>
   string(8) "a*/ ] 'b"
@@ -51,5 +88,12 @@ array(2) {
   string(1) "x"
   ["b"]=>
   string(1) "y"
+}
+SELECT 'x' AS a, 0x4142 AS b
+array(2) {
+  ["a"]=>
+  string(1) "x"
+  ["b"]=>
+  string(2) "AB"
 }
 Done

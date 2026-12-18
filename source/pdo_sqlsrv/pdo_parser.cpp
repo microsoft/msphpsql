@@ -208,18 +208,10 @@ inline bool is_system_lead_byte( _In_ char c )
     return IsDBCSLeadByte( static_cast<BYTE>( c )) != FALSE;
 #else
     unsigned char b = static_cast<unsigned char>( c );
-    switch ( SystemLocale::Singleton().AnsiCP() ) {
-        case 932:
-            return ( b >= 0x81 && b <= 0x9F ) || ( b >= 0xE0 && b <= 0xFC );
-        case 936:
-        case 949:
-        case 950:
-        case 54936:
-            // GB18030 four-byte sequences step as two lead/trail pairs, neither containing a delimiter
-            return b >= 0x81 && b <= 0xFE;
-        default:
-            return false;
-    }
+    UINT code_page = SystemLocale::Singleton().AnsiCP();
+    // GB18030 four-byte sequences step as two lead/trail pairs, neither containing a delimiter
+    bool other_dbcs = code_page == 936 || code_page == 949 || code_page == 950 || code_page == 54936;
+    return code_page == 932 ? (( b >= 0x81 && b <= 0x9F ) || ( b >= 0xE0 && b <= 0xFC )) : ( other_dbcs && b >= 0x81 && b <= 0xFE );
 #endif
 }
 
@@ -258,27 +250,16 @@ sqlsrv_stmt* scanning_stmt( _In_ const char* cur )
     }
 
     zend_execute_data* execute_data = EG( current_execute_data );
-    if ( execute_data == NULL || Z_TYPE( execute_data->This ) != IS_OBJECT ) {
-        return NULL;
+    zend_class_entry* ce = ( execute_data != NULL && Z_TYPE( execute_data->This ) == IS_OBJECT ) ? Z_OBJCE( execute_data->This ) : NULL;
+    while ( ce != NULL && strcmp( ZSTR_VAL( ce->name ), "PDOStatement" ) != 0 ) {
+        ce = ce->parent;
     }
 
-    bool is_statement = false;
-    for ( zend_class_entry* ce = Z_OBJCE( execute_data->This ); ce != NULL; ce = ce->parent ) {
-        if ( strcmp( ZSTR_VAL( ce->name ), "PDOStatement" ) == 0 ) {
-            is_statement = true;
-            break;
-        }
-    }
-    if ( !is_statement ) {
-        return NULL;
-    }
-
-    pdo_stmt_t* stmt = Z_PDO_STMT_P( &execute_data->This );
-    if ( stmt->methods != &pdo_sqlsrv_stmt_methods || stmt->driver_data == NULL || stmt->query_string == NULL ||
-         cur < ZSTR_VAL( stmt->query_string ) || cur > ZSTR_VAL( stmt->query_string ) + ZSTR_LEN( stmt->query_string )) {
-        return NULL;
-    }
-    return static_cast<sqlsrv_stmt*>( stmt->driver_data );
+    pdo_stmt_t* stmt = ( ce != NULL ) ? Z_PDO_STMT_P( &execute_data->This ) : NULL;
+    bool owns_query = stmt != NULL && stmt->methods == &pdo_sqlsrv_stmt_methods && stmt->driver_data != NULL &&
+                      stmt->query_string != NULL && cur >= ZSTR_VAL( stmt->query_string ) &&
+                      cur <= ZSTR_VAL( stmt->query_string ) + ZSTR_LEN( stmt->query_string );
+    return owns_query ? static_cast<sqlsrv_stmt*>( stmt->driver_data ) : NULL;
 }
 
 }
