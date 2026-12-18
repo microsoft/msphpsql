@@ -1039,51 +1039,29 @@ jobs:
       
       Write-Host "Updated pdo_sqlsrv MsSetup.inc:"
       Select-String "server|Database" .\MsSetup.inc
-      
-      cd $(Build.SourcesDirectory)\test\bvt\sqlsrv
-      (Get-Content .\connect.inc) | ForEach-Object { 
-          $_ -replace '(\$server = )[^;]+;', "`$1'$server';" `
-             -replace '(\$databaseName = )[^;]+;', "`$1'$(sqlsrv_db)';" `
-             -replace '(\$uid = )[^;]+;', "`$1'$(sqlUser)';" `
-             -replace '(\$pwd = )[^;]+;', "`$1'$(pwd)';" 
-      } | Set-Content .\connect.inc
-      
-      cd $(Build.SourcesDirectory)\test\bvt\pdo_sqlsrv
-      (Get-Content .\connect.inc) | ForEach-Object { 
-          $_ -replace '(\$server = )[^;]+;', "`$1'$server';" `
-             -replace '(\$databaseName = )[^;]+;', "`$1'$(pdo_sqlsrv_db)';" `
-             -replace '(\$uid = )[^;]+;', "`$1'$(sqlUser)';" `
-             -replace '(\$pwd = )[^;]+;', "`$1'$(pwd)';" 
-      } | Set-Content .\connect.inc
     displayName: 'Update connection credentials'
 
   - powershell: |
+      $ErrorActionPreference = 'Stop'
+      $msi = Join-Path $env:AGENT_TEMPDIRECTORY 'msodbcsql.msi'
       Write-Host "Downloading ODBC Driver 18 for SQL Server..."
-      $client = New-Object Net.WebClient
-      # Download ODBC Driver 18 MSI
-      $client.DownloadFile('https://go.microsoft.com/fwlink/?linkid=2345415', '$(Build.SourcesDirectory)\msodbcsql.msi')
-      Write-Host "Downloaded msodbcsql.msi"
-      dir $(Build.SourcesDirectory)\msodbcsql.msi
-    displayName: 'Download ODBC Driver 18 MSI'
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/?linkid=2345415' -OutFile $msi
 
-  - script: |
-      cd $(Build.SourcesDirectory)
-      msiexec /i "msodbcsql.msi" /q IACCEPTMSODBCSQLLICENSETERMS=YES ADDLOCAL=ALL
-      echo "Verifying ODBC Driver 18 installation..."
-      reg query "HKLM\SOFTWARE\ODBC\odbcinst.ini\ODBC Driver 18 for SQL Server"
-      dir %WINDIR%\System32\msodbcsql*.dll
-    displayName: 'Install ODBC Driver 18'
-
-  - powershell: |
-      Write-Host "Verifying ODBC Driver 18 installation..."
-      Get-OdbcDriver | Where-Object { $_.Name -like "*SQL Server*" } | Format-Table Name, Platform -AutoSize
-      $driver18 = Get-OdbcDriver | Where-Object { $_.Name -eq "ODBC Driver 18 for SQL Server" }
-      if (-not $driver18) {
-          Write-Host "##[error]ODBC Driver 18 for SQL Server NOT found after installation!"
-          exit 1
+      $install = Start-Process -FilePath 'msiexec.exe' -ArgumentList @(
+          '/i', ('"{0}"' -f $msi), '/quiet', '/norestart', 'IACCEPTMSODBCSQLLICENSETERMS=YES', 'ADDLOCAL=ALL'
+      ) -Wait -PassThru
+      if ($install.ExitCode -eq 3010) {
+          Write-Warning 'ODBC Driver 18 installation requested a restart; checking the current registration.'
+      } elseif ($install.ExitCode -ne 0) {
+          throw "ODBC Driver 18 MSI failed with exit code $($install.ExitCode)."
       }
-      Write-Host "✓ ODBC Driver 18 for SQL Server installed successfully"
-    displayName: 'Verify ODBC Driver 18 installation'
+
+      $driver = Get-OdbcDriver -Name 'ODBC Driver 18 for SQL Server' -Platform '64-bit'
+      if (-not $driver) {
+          throw '64-bit ODBC Driver 18 for SQL Server not found after installation.'
+      }
+      Write-Host '64-bit ODBC Driver 18 for SQL Server is registered.'
+    displayName: 'Install and verify ODBC Driver 18'
 
   - powershell: |
       $client = New-Object Net.WebClient
@@ -1179,10 +1157,6 @@ jobs:
       cd $(Build.SourcesDirectory)\test\functional\
       dir sqlsrv\*.diff 2>nul && type sqlsrv\*.diff || echo No sqlsrv diff files
       dir pdo_sqlsrv\*.diff 2>nul && type pdo_sqlsrv\*.diff || echo No pdo_sqlsrv diff files
-      cd $(Build.SourcesDirectory)\test\bvt\
-      dir sqlsrv\*.diff 2>nul && type sqlsrv\*.diff || echo No BVT sqlsrv diff files
-      dir pdo_sqlsrv\*.diff 2>nul && type pdo_sqlsrv\*.diff || echo No BVT pdo_sqlsrv diff files
-      cd $(Build.SourcesDirectory)\test\functional\
       python output.py
       dir *.xml
     displayName: 'Processing test results'
