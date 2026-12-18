@@ -834,7 +834,11 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
             // rewrite the query to map named parameters to positional parameters.  We do this rather than use the ODBC named
             // parameters for consistency with the PDO MySQL and PDO ODBC drivers.
             zend_string* rewritten_sql = NULL;
-            int zr = pdo_parse_params(stmt, sql_zstr, &rewritten_sql);
+            int zr;
+            {
+                pdo_sqlsrv_sql_scan_scope scan_scope( driver_stmt );
+                zr = pdo_parse_params(stmt, sql_zstr, &rewritten_sql);
+            }
             sql_rewrite_zstr.reset(rewritten_sql);
             CHECK_ZEND_ERROR(zr, driver_dbh, PDO_SQLSRV_ERROR_PARAM_PARSE) {
                 throw core::CoreException();
@@ -870,7 +874,7 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
             ALLOC_HASHTABLE( placeholders );
             core::sqlsrv_zend_hash_init(*driver_dbh, placeholders, 5, ZVAL_PTR_DTOR /* dtor */, 0 /* persistent */);
             sql_parser = new (sqlsrv_malloc(sizeof(sql_string_parser))) sql_string_parser(*driver_dbh, ZSTR_VAL(stmt->query_string),
-                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders);
+                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders, pdo_sqlsrv_query_uses_system_encoding(driver_stmt));
             sql_parser->parse_sql_string();
             driver_stmt->placeholders = placeholders;
             placeholders.transferred();

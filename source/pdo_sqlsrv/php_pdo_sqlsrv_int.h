@@ -226,17 +226,40 @@ enum pdo_sqlsrv_sql_token {
 };
 
 // Scans one token of [cur, end) using T-SQL lexical rules and sets *next to the end of the token.
-int pdo_sqlsrv_lex_sql_token( _In_ const char* cur, _In_ const char* end, _Out_ const char** next );
+// system_encoding is true when the query text is in the client code page (SQLSRV_ENCODING_SYSTEM).
+int pdo_sqlsrv_lex_sql_token( _In_ const char* cur, _In_ const char* end, _In_ bool system_encoding, _Out_ const char** next );
+
+// Whether the statement's query text is converted from the client code page.
+bool pdo_sqlsrv_query_uses_system_encoding( _In_ sqlsrv_stmt* stmt );
 
 // PDO scanner hook so that PDO core finds placeholders exactly where SQL Server would.
 int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
 
+// Identifies the statement for the scanner while the driver calls pdo_parse_params itself.
+class pdo_sqlsrv_sql_scan_scope
+{
+    public:
+        explicit pdo_sqlsrv_sql_scan_scope( _In_ sqlsrv_stmt* stmt );
+        ~pdo_sqlsrv_sql_scan_scope();
+        pdo_sqlsrv_sql_scan_scope( const pdo_sqlsrv_sql_scan_scope& ) = delete;
+        pdo_sqlsrv_sql_scan_scope& operator=( const pdo_sqlsrv_sql_scan_scope& ) = delete;
+
+    private:
+        sqlsrv_stmt* previous;
+};
+
+// Clears any scope left behind when a request is aborted.
+void pdo_sqlsrv_reset_sql_scan_scope( void );
+
 // Parser class used to parse DSN named placeholders.
 class sql_string_parser : private string_parser
 {
+    private:
+        bool system_encoding;
     public:
         void add_key_int_value_pair( _In_ unsigned int value );
-        sql_string_parser(_In_ sqlsrv_context& ctx, _In_ const char* sql_str, _In_ int len, _In_ HashTable* placeholder_ht);
+        sql_string_parser(_In_ sqlsrv_context& ctx, _In_ const char* sql_str, _In_ int len, _In_ HashTable* placeholder_ht,
+                          _In_ bool system_encoding);
         void parse_sql_string(void);
 };
 
