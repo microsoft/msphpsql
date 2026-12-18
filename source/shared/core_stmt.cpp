@@ -2896,7 +2896,7 @@ void sqlsrv_param::update_binding(_Inout_ sqlsrv_stmt* stmt)
         throw core::CoreException();
     }
     if (count != 0) {
-        memcpy(binding->bytes.data(), buffer, count);
+        memcpy_s(binding->bytes.data(), binding->bytes.size(), buffer, count);
     }
 }
 
@@ -3222,7 +3222,7 @@ void sqlsrv_param_inout::preserve_output_buffer()
     if (param_php_type == IS_STRING) {
         core::sqlsrv_zval_stringl(value_z, reinterpret_cast<char*>(binding->bytes.data()), size);
     } else {
-        memcpy(&value_z->value, binding->bytes.data(), size);
+        memcpy_s(&value_z->value, sizeof(value_z->value), binding->bytes.data(), size);
     }
 }
 
@@ -3286,7 +3286,7 @@ void sqlsrv_param_inout::finalize_output_value()
             } else {
                 ZVAL_DOUBLE(value_z, 0.0);
             }
-            memcpy(&value_z->value, binding->bytes.data(), size);
+            memcpy_s(&value_z->value, sizeof(value_z->value), binding->bytes.data(), size);
         }
     }
 
