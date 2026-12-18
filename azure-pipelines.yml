@@ -2,6 +2,10 @@
 # https://aka.ms/yaml
 
 parameters:
+- name: run1ESOnly
+  displayName: 'Run the Linux and Windows 1ES pilot only (no macOS)'
+  type: boolean
+  default: false
 - name: linux1ESImage
   displayName: '1ES image override for Linux and coverage (manual pilot)'
   type: string
@@ -28,6 +32,7 @@ pr:
 
 jobs:
 - job: macOS
+  condition: and(succeeded(), eq('${{ parameters.run1ESOnly }}', 'false'))
   pool:
     vmImage: 'macos-latest'
   # Homebrew no longer provides Intel bottles; source-built setup can take over 80 minutes.
@@ -598,12 +603,12 @@ jobs:
   variables:
     phpver: 8.5
   pool:
-    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+    ${{ if and(not(parameters.run1ESOnly), eq(parameters.linux1ESImage, 'microsoft-hosted')) }}:
       vmImage: 'ubuntu-24.04'
     ${{ else }}:
       name: PHP-1ES-Public
       demands:
-      - ImageOverride -equals ${{ parameters.linux1ESImage }}
+      - ImageOverride -equals ${{ iif(eq(parameters.linux1ESImage, 'microsoft-hosted'), 'AzurePipelines-ubuntu-22.04', parameters.linux1ESImage) }}
   steps:
   - checkout: self
     clean: true
@@ -884,13 +889,13 @@ jobs:
   variables:
     phpVersion: 8.5
   pool:
-    ${{ if eq(parameters.windows1ESImage, 'microsoft-hosted') }}:
+    ${{ if and(not(parameters.run1ESOnly), eq(parameters.windows1ESImage, 'microsoft-hosted')) }}:
       # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
       vmImage: 'windows-2022'
     ${{ else }}:
       name: PHP-1ES-Public
       demands:
-      - ImageOverride -equals ${{ parameters.windows1ESImage }}
+      - ImageOverride -equals ${{ iif(eq(parameters.windows1ESImage, 'microsoft-hosted'), 'AzurePipelines-Windows-Latest', parameters.windows1ESImage) }}
   steps:
   - checkout: self
     clean: true
@@ -1208,12 +1213,12 @@ jobs:
     - Windows
   condition: succeededOrFailed()
   pool:
-    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+    ${{ if and(not(parameters.run1ESOnly), eq(parameters.linux1ESImage, 'microsoft-hosted')) }}:
       vmImage: 'ubuntu-24.04'
     ${{ else }}:
       name: PHP-1ES-Public
       demands:
-      - ImageOverride -equals ${{ parameters.linux1ESImage }}
+      - ImageOverride -equals ${{ iif(eq(parameters.linux1ESImage, 'microsoft-hosted'), 'AzurePipelines-ubuntu-22.04', parameters.linux1ESImage) }}
   steps:
   - checkout: self
     fetchDepth: 1

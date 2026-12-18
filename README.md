@@ -26,7 +26,9 @@ Thank you for taking the time to participate in the [sentiment survey](https://g
 
 ### 1ES CI pilot
 
-The public Azure pipeline uses its existing Microsoft-hosted images by default. To pilot `PHP-1ES-Public`, manually run the pipeline from a trusted branch and set `linux1ESImage` to an approved Ubuntu 24.04 image alias for the Linux and coverage jobs. Set `windows1ESImage` independently to an approved Windows image alias with Visual Studio 2022 and SQL Server LocalDB. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. Leaving either parameter at `microsoft-hosted` keeps those jobs on their original images. The macOS job stays on `macos-latest` until an approved public macOS image is available.
+The public Azure pipeline uses its existing Microsoft-hosted images by default. To pilot `PHP-1ES-Public` while retaining macOS, manually run from a trusted branch and set `linux1ESImage` for the Linux and coverage jobs and/or `windows1ESImage` for the Windows job. Use approved 1ES `ImageOverride` aliases, not `vmImage` labels. Leaving either parameter at `microsoft-hosted` keeps those jobs on their original images. The macOS job uses `macos-latest` until an approved public macOS image is available.
+
+For a manual run that uses only 1ES agents, set `run1ESOnly` to `true`. This skips macOS for that run and sends Linux, Windows, and coverage to `PHP-1ES-Public`. Unless overridden, it uses the pool's available aliases `AzurePipelines-ubuntu-22.04` and `AzurePipelines-Windows-Latest`. Normal PR validation still runs macOS.
 
 ### macOS CI setup
 
