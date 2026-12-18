@@ -1,10 +1,11 @@
 --TEST--
-Emulated prepares locate placeholders using T-SQL lexical rules
+Prepared statements locate placeholders using T-SQL lexical rules
 --DESCRIPTION--
 With PDO::ATTR_EMULATE_PREPARES, markers inside nested block comments, line comments (ended by CR
 or LF), strings, and delimited identifiers are not parameters. Only the remaining markers are bound,
 and bound values remain literals. The SQL sent to the server is checked with debugDumpParams()
 because the ODBC driver may reject marker characters that SQL Server treats as comment text.
+Native prepares rewrite only the remaining named markers to positional ones, in order.
 --ENV--
 PHPT_EXEC=true
 --SKIPIF--
@@ -69,6 +70,12 @@ $stmt->execute();
 echo sentSql($stmt) . "\n";
 var_dump($stmt->fetch(PDO::FETCH_ASSOC));
 
+// native prepares rewrite only the named markers outside comments and identifiers, in query order
+$native = array(PDO::ATTR_EMULATE_PREPARES => false);
+$stmt = $conn->prepare("SELECT :b AS [col :x], :a AS a, ':q' AS q /* outer /* inner */ :r */ -- :t\n, :c AS c", $native);
+$stmt->execute(array(':a' => '1', ':c' => '3', ':b' => '2'));
+var_dump($stmt->fetch(PDO::FETCH_ASSOC));
+
 unset($stmt);
 unset($conn);
 echo "Done\n";
@@ -95,5 +102,15 @@ array(2) {
   string(1) "x"
   ["b"]=>
   string(2) "AB"
+}
+array(4) {
+  ["col :x"]=>
+  string(1) "2"
+  ["a"]=>
+  string(1) "1"
+  ["q"]=>
+  string(2) ":q"
+  ["c"]=>
+  string(1) "3"
 }
 Done
