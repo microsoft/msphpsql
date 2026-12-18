@@ -16,7 +16,7 @@ MOCKS = r"""
 brew() {
     case "$1" in
         list)
-            if [[ "$SCENARIO" != reuse && ( "$4" == docker || "$4" == colima ) ]]; then
+            if [[ "$4" == docker || "$4" == colima ]]; then
                 return 1
             fi
             echo "$4 1.0" ;;
@@ -27,6 +27,11 @@ brew() {
     esac
 }
 colima() {
+    if [[ "$1" == version ]]; then
+        [[ "$SCENARIO" != missing && "$SCENARIO" != install_failure ]] || return 1
+        echo "colima version 0.10.3"
+        return 0
+    fi
     echo "COLIMA_LOG"
     [[ "$SCENARIO" != colima_failure ]] || return 7
     for ((i=0; i<100; i++)); do
@@ -37,8 +42,13 @@ colima() {
     return 1
 }
 docker() {
-    echo "DOCKER $*"
+    if [[ "$1" != --version ]]; then
+        echo "DOCKER $*"
+    fi
     case "$1" in
+        --version)
+            [[ "$SCENARIO" != missing && "$SCENARIO" != docker_unavailable && "$SCENARIO" != install_failure ]] || return 1
+            echo "Docker version 29.0.0" ;;
         info) [[ "$SCENARIO" != docker_failure ]] ;;
         run)
             [[ "$SA_PASSWORD" == "$SQLCMDPASSWORD" && "$*" == *"-e SA_PASSWORD"* ]] || return 1
@@ -146,6 +156,14 @@ class MacOSCISetupTests(unittest.TestCase):
             reused = self.run_script(self.install, "reuse", root)
             self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
             self.assertNotIn("INSTALL", reused.stdout)
+            self.assertIn("Reusing Docker version", reused.stdout)
+            self.assertIn("Reusing colima version", reused.stdout)
+            docker_unavailable = self.run_script(self.install, "docker_unavailable", root)
+            self.assertEqual(docker_unavailable.returncode, 0, docker_unavailable.stdout + docker_unavailable.stderr)
+            self.assertEqual(
+                [line for line in docker_unavailable.stdout.splitlines() if line.startswith("INSTALL ")],
+                ["INSTALL install --formula docker"],
+            )
             missing = self.run_script(self.install, "missing", root)
             self.assertEqual(missing.returncode, 0, missing.stdout + missing.stderr)
             self.assertEqual(missing.stdout.count("INSTALL"), 1)

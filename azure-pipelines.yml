@@ -79,16 +79,27 @@ jobs:
         exit 1
       fi
       
-      # Reuse installed formulae; serialize Homebrew writes before starting parallel work.
+      # Reuse hosted tools; serialize Homebrew writes before starting parallel work.
       # This minimal PHP build does not enable intl, so ICU is not needed.
       missing=()
-      for formula in autoconf automake libtool pkgconf libiconv bison re2c docker colima; do
+      for formula in autoconf automake libtool pkgconf libiconv bison re2c; do
         if installed="$(brew list --formula --versions "$formula")" && [[ -n "$installed" ]]; then
           echo "Reusing $installed"
         else
           missing+=("$formula")
         fi
       done
+
+      if version="$(docker --version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        missing+=(docker)
+      fi
+      if version="$(colima version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        missing+=(colima)
+      fi
       if [[ ${#missing[@]} -gt 0 ]]; then
         brew install --formula "${missing[@]}"
       fi
