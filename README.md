@@ -24,6 +24,10 @@ Thank you for taking the time to participate in the [sentiment survey](https://g
 [Coverage Codecov]: https://codecov.io/gh/microsoft/msphpsql/branch/dev/graph/badge.svg
 [codecov-site]: https://codecov.io/gh/microsoft/msphpsql
 
+### 1ES CI pilot
+
+The public Azure pipeline uses its existing Microsoft-hosted images by default. To pilot `PHP-1ES-Public`, manually run the pipeline from a trusted branch and set `linux1ESImage` to an approved Ubuntu 24.04 image alias for the Linux and coverage jobs. Set `windows1ESImage` independently to an approved Windows image alias with Visual Studio 2022 and SQL Server LocalDB. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. Leaving either parameter at `microsoft-hosted` keeps those jobs on their original images. The macOS job stays on `macos-latest` until an approved public macOS image is available.
+
 ### macOS CI setup
 
 The macOS job in `azure-pipelines.yml` reuses installed Homebrew formulae without automatic updates or upgrades, installs missing tools serially, and uses the Docker CLI with Colima rather than Docker Desktop. Its minimal PHP build does not enable `intl`, so it does not install ICU. PHP's build system still checks the required Bison and re2c versions.

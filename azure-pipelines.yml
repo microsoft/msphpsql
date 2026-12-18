@@ -1,6 +1,16 @@
 # Add steps that build, run tests, deploy, and more:
 # https://aka.ms/yaml
 
+parameters:
+- name: linux1ESImage
+  displayName: '1ES image override for Linux and coverage (manual pilot)'
+  type: string
+  default: 'microsoft-hosted'
+- name: windows1ESImage
+  displayName: '1ES image override for Windows (manual pilot)'
+  type: string
+  default: 'microsoft-hosted'
+
 variables:
   server: 'localhost,1433'
   host: 'sql1'
@@ -577,7 +587,12 @@ jobs:
   variables:
     phpver: 8.5
   pool:
-    vmImage: 'ubuntu-24.04'
+    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+      vmImage: 'ubuntu-24.04'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -858,8 +873,13 @@ jobs:
   variables:
     phpVersion: 8.5
   pool:
-    # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
-    vmImage: 'windows-2022'
+    ${{ if eq(parameters.windows1ESImage, 'microsoft-hosted') }}:
+      # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
+      vmImage: 'windows-2022'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.windows1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -1203,7 +1223,12 @@ jobs:
     - Windows
   condition: succeededOrFailed()
   pool:
-    vmImage: 'ubuntu-24.04'
+    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+      vmImage: 'ubuntu-24.04'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     fetchDepth: 1
