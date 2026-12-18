@@ -3263,7 +3263,13 @@ output_discard_scope::~output_discard_scope()
     --discard_scope_depth;
 }
 
-// Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
+// Zend bailouts longjmp past the scope destructor, so request boundaries reset the state. Queued values
+// belong to the ending request and are released by the engine, so they are dropped without destruction.
+void reset_output_discard_state()
+{
+    deferred_output_values.clear();
+    discard_scope_depth = 0;
+} is ready to be finalized, using the value stored in param_ptr_z
 void sqlsrv_param_inout::finalize_output_value()
 {
     // A detached binding (e.g. PDO rebound this slot as input) has no native output to apply.

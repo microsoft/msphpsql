@@ -667,6 +667,7 @@ PHP_RINIT_FUNCTION(sqlsrv)
     ZVAL_NULL( &SQLSRV_G( errors ));
 	ZVAL_NULL( &SQLSRV_G( warnings ));
    
+    reset_output_discard_state();
     LOG_FUNCTION( "PHP_RINIT for php_sqlsrv" );
 
     // Preserve numeric INI parsing, including base-0 conversion for boolean settings.
@@ -717,6 +718,7 @@ PHP_RSHUTDOWN_FUNCTION(sqlsrv)
     SQLSRV_UNUSED( module_number );
     SQLSRV_UNUSED( type );
 
+    reset_output_discard_state();
     LOG_FUNCTION( "PHP_RSHUTDOWN for php_sqlsrv" );
     reset_errors();
 

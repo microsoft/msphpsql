@@ -1878,6 +1878,9 @@ struct output_discard_scope {
     output_discard_scope& operator=(const output_discard_scope&) = delete;
 };
 
+// Clears deferred-output state at request boundaries (Zend bailouts bypass the scope destructor).
+void reset_output_discard_state();
+
 // *** statement functions ***
 sqlsrv_stmt* core_sqlsrv_create_stmt( _Inout_ sqlsrv_conn* conn, _In_ driver_stmt_factory stmt_factory, _In_opt_ HashTable* options_ht,
                                       _In_opt_ const stmt_option valid_stmt_opts[], _In_ error_callback const err, _In_opt_ void* driver );
