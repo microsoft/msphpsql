@@ -187,13 +187,130 @@ void conn_string_parser::validate_key( _In_reads_(key_len) const char *key, _Ino
     THROW_PDO_ERROR( this->ctx, PDO_SQLSRV_ERROR_INVALID_DSN_KEY, static_cast<char*>( key_name ), NULL );
 }
 
-inline bool sql_string_parser::is_placeholder_char( char c )
+namespace {
+
+// placeholder only accepts numbers, upper and lower case alphabets and underscore
+inline bool is_placeholder_char( _In_ char c )
 {
-    // placeholder only accepts numbers, upper and lower case alphabets and underscore
-    if (( c >= '0' && c <= '9' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= 'a' && c <= 'z' ) || c == '_' ) {
-        return true;
+    return ( c >= '0' && c <= '9' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= 'a' && c <= 'z' ) || c == '_';
+}
+
+// Skip a quoted string or delimited identifier, where a doubled closing delimiter is an escape.
+// An unterminated one runs to the end, as SQL Server would treat it.
+const char* skip_delimited( _In_ const char* cur, _In_ const char* end, _In_ char close )
+{
+    while ( cur < end ) {
+        if ( *cur++ == close ) {
+            if ( cur < end && *cur == close ) {
+                ++cur;
+            }
+            else {
+                return cur;
+            }
+        }
     }
-    return false;
+    return end;
+}
+
+}
+
+// T-SQL lexer shared by PDO's parameter substitution and the driver's placeholder bookkeeping.
+// Unlike PDO's default scanner, it nests block comments and recognizes [bracketed] identifiers,
+// so markers that SQL Server treats as comment or identifier text are never bound.
+int pdo_sqlsrv_lex_sql_token( _In_ const char* cur, _In_ const char* end, _Out_ const char** next )
+{
+    if ( cur >= end ) {
+        *next = end;
+        return PDO_SQLSRV_SQL_TOKEN_EOI;
+    }
+
+    const char* p = cur;
+    int token = PDO_SQLSRV_SQL_TOKEN_TEXT;
+
+    switch ( *p ) {
+        case '\'':
+        case '"':
+            p = skip_delimited( p + 1, end, *p );
+            break;
+        case '[':
+            p = skip_delimited( p + 1, end, ']' );
+            break;
+        case '/':
+            if ( p + 1 < end && p[1] == '*' ) {
+                int depth = 1;
+                p += 2;
+                while ( p < end && depth > 0 ) {
+                    if ( p + 1 < end && p[0] == '/' && p[1] == '*' ) {
+                        ++depth;
+                        p += 2;
+                    }
+                    else if ( p + 1 < end && p[0] == '*' && p[1] == '/' ) {
+                        --depth;
+                        p += 2;
+                    }
+                    else {
+                        ++p;
+                    }
+                }
+            }
+            else {
+                ++p;
+            }
+            break;
+        case '-':
+            if ( p + 1 < end && p[1] == '-' ) {
+                while ( p < end && *p != '\n' ) {
+                    ++p;
+                }
+            }
+            else {
+                ++p;
+            }
+            break;
+        case ':':
+            if ( p + 1 < end && p[1] == ':' ) {
+                while ( p < end && *p == ':' ) {
+                    ++p;
+                }
+            }
+            else if ( p + 1 < end && is_placeholder_char( p[1] )) {
+                ++p;
+                while ( p < end && is_placeholder_char( *p )) {
+                    ++p;
+                }
+                token = PDO_SQLSRV_SQL_TOKEN_BIND;
+            }
+            else {
+                ++p;
+            }
+            break;
+        case '?':
+            if ( p + 1 < end && p[1] == '?' ) {
+                while ( p < end && *p == '?' ) {
+                    ++p;
+                }
+            }
+            else {
+                ++p;
+                token = PDO_SQLSRV_SQL_TOKEN_BIND_POS;
+            }
+            break;
+        default:
+            do {
+                ++p;
+            } while ( p < end && *p != ':' && *p != '?' && *p != '"' && *p != '\'' && *p != '/' && *p != '-' && *p != '[' );
+            break;
+    }
+
+    *next = p;
+    return token;
+}
+
+int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s )
+{
+    // PDO sets end one past the query's terminating NUL
+    s->tok = s->cur;
+    return pdo_sqlsrv_lex_sql_token( s->cur, s->end - 1, &s->cur );
 }
 
 // Primary function which parses the connection string/DSN.
@@ -405,60 +522,41 @@ void conn_string_parser:: parse_conn_string( void )
     }
 }
 
-// Primary function which parses out the named placeholders from a sql string.
+// Primary function which parses out the placeholders from a sql string. It uses the same lexer as
+// pdo_sqlsrv_sql_scanner so that its placeholders match the ones PDO substitutes, in the same order.
 void sql_string_parser::parse_sql_string( void ) {
-    try {
-        int start_pos = -1;
-        while ( !this->is_eos() ) {
-            // if pos is -1, then reading from a string is an initialized read
-            if ( pos == -1 ) {
-                next();
+    const char* begin = this->orig_str;
+    const char* end = begin + this->len;
+    const char* cur = begin;
+
+    while ( cur < end ) {
+        const char* tok = cur;
+        int token = pdo_sqlsrv_lex_sql_token( cur, end, &cur );
+
+        if ( token == PDO_SQLSRV_SQL_TOKEN_BIND ) {
+            // like PDO, ignore a named marker that directly follows an alphanumeric character
+            if ( tok > begin && isalnum( static_cast<unsigned char>( tok[-1] ))) {
+                continue;
             }
-            // skip until a '"', '\'', ':' or '?'
-            char sym;
-            while ( this->orig_str[pos] != '"' && this->orig_str[pos] != '\'' && this->orig_str[pos] != ':' && this->orig_str[pos] != '?' && !this->is_eos() ) {
-                next();
-            }
-            sym = this->orig_str[pos];
-            // if '"' or '\'', skip until the next '"' or '\'' respectively
-            if ( sym == '"' || sym == '\'' ) {
-                next();
-                while ( this->orig_str[pos] != sym && !this->is_eos() ) {
-                    next();
-                }
-            }
-            // if ':', store string placeholder in the placeholders hashtable
-            else if ( sym == ':' ) {
-                start_pos = this->pos;
-                next();
-                // keep going until the next space or line break
-                // while (!is_white_space(this->orig_str[pos]) && !this->is_eos()) {
-                while ( is_placeholder_char( this->orig_str[pos] )) {
-                    next();
-                }
-                add_key_value_pair( &( this->orig_str[start_pos] ), this->pos - start_pos );
-                discard_white_spaces();
-                // if an '=' is right after a placeholder, it means the placeholder is for output parameters
-                //  and emulate prepare does not support output parameters
-                if (this->orig_str[pos] == '=') {
-                    THROW_PDO_ERROR(this->ctx, PDO_SQLSRV_ERROR_EMULATE_INOUT_UNSUPPORTED);
-                }
-                this->current_key++;
-            }
-            // if '?', store long placeholder into the placeholders hashtable
-            else if ( sym == '?' ) {
-                next();
-                // add dummy value to placeholders ht to keep count of the number of placeholders
-                add_key_int_value_pair( this->current_key );
-                discard_white_spaces();
-                if (this->orig_str[pos] == '=') {
-                    THROW_PDO_ERROR(this->ctx, PDO_SQLSRV_ERROR_EMULATE_INOUT_UNSUPPORTED);
-                }
-                this->current_key++;
-            }
+            add_key_value_pair( tok, static_cast<int>( cur - tok ));
         }
-    }
-    catch ( pdo::PDOException& ) {
-        throw;
+        else if ( token == PDO_SQLSRV_SQL_TOKEN_BIND_POS ) {
+            // add dummy value to placeholders ht to keep count of the number of placeholders
+            add_key_int_value_pair( this->current_key );
+        }
+        else {
+            continue;
+        }
+
+        // if an '=' is right after a placeholder, it means the placeholder is for output parameters
+        //  and emulate prepare does not support output parameters
+        const char* p = cur;
+        while ( p < end && is_white_space( *p )) {
+            ++p;
+        }
+        if ( p < end && *p == '=' ) {
+            THROW_PDO_ERROR( this->ctx, PDO_SQLSRV_ERROR_EMULATE_INOUT_UNSUPPORTED );
+        }
+        this->current_key++;
     }
 }

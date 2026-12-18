@@ -217,11 +217,23 @@ class conn_string_parser : private string_parser
 // PDO Query Parser
 //*********************************************************************************************************************************
 
+// Token types returned by the T-SQL lexer; the values match PDO's pdo_sql_parser.h.
+enum pdo_sqlsrv_sql_token {
+    PDO_SQLSRV_SQL_TOKEN_TEXT = 1,
+    PDO_SQLSRV_SQL_TOKEN_BIND = 2,
+    PDO_SQLSRV_SQL_TOKEN_BIND_POS = 3,
+    PDO_SQLSRV_SQL_TOKEN_EOI = 6,
+};
+
+// Scans one token of [cur, end) using T-SQL lexical rules and sets *next to the end of the token.
+int pdo_sqlsrv_lex_sql_token( _In_ const char* cur, _In_ const char* end, _Out_ const char** next );
+
+// PDO scanner hook so that PDO core finds placeholders exactly where SQL Server would.
+int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
+
 // Parser class used to parse DSN named placeholders.
 class sql_string_parser : private string_parser
 {
-    private:
-        bool is_placeholder_char(char);
     public:
         void add_key_int_value_pair( _In_ unsigned int value );
         sql_string_parser(_In_ sqlsrv_context& ctx, _In_ const char* sql_str, _In_ int len, _In_ HashTable* placeholder_ht);

@@ -581,7 +581,8 @@ struct pdo_dbh_methods pdo_sqlsrv_dbh_methods = {
     pdo_sqlsrv_get_driver_methods,
     NULL,                               // request shutdown not implemented
     NULL,                               // in transaction not implemented
-    NULL                                // get_gc not implemented
+    NULL,                               // get_gc not implemented
+    pdo_sqlsrv_sql_scanner              // T-SQL aware placeholder scanner
 };
 
 // log a function entry point
