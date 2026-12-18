@@ -44,7 +44,7 @@ $value = "a*/ ] 'b";
 substitute($conn, "SELECT ? AS [col?], '?' AS q /* outer /* inner */ AND n = ? */ -- ?", array($value), $emulate);
 
 // other lexical forms, with UTF-8 and system encoded query text
-$edge = "SELECT [a]]?], \"b\"\"?\", x::y, ?? , 5-3/1, t:a, ? -- ?\r?";
+$edge = "SELECT [a]]?], \"b\"\"?\", x::y, ?? , 5-3/1, t:a, a : b, ? -- ?\r? [x ?";
 substitute($conn, $edge, array('1', '2'), $emulate);
 substitute($conn, $edge, array('1', '2'), $system);
 
@@ -75,8 +75,8 @@ echo "Done\n";
 ?>
 --EXPECTF--
 SELECT %r(N)?%r'a*/ ] ''b' AS [col?], '?' AS q /* outer /* inner */ AND n = ? */ -- ?
-SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, %r(N)?%r'1' -- ?\r%r(N)?%r'2'
-SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, '1' -- ?\r'2'
+SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, a : b, %r(N)?%r'1' -- ?\r%r(N)?%r'2' [x ?
+SELECT [a]]?], "b""?", x::y, ?? , 5-3/1, t:a, a : b, '1' -- ?\r'2' [x ?
 array(2) {
   ["c:x"]=>
   string(8) "a*/ ] 'b"
