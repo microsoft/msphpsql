@@ -3269,7 +3269,9 @@ void reset_output_discard_state()
 {
     deferred_output_values.clear();
     discard_scope_depth = 0;
-} is ready to be finalized, using the value stored in param_ptr_z
+} 
+
+// Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
 void sqlsrv_param_inout::finalize_output_value()
 {
     // A detached binding (e.g. PDO rebound this slot as input) has no native output to apply.
