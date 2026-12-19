@@ -567,6 +567,20 @@ void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
         } ZEND_HASH_FOREACH_END();
     }
 
+    // parameter metadata is keyed by the position of the marker it was declared for
+    std::map<SQLUSMALLINT, pdo_sqlsrv_param_metadata> metadata;
+    for ( const auto& item : driver_stmt->parameter_metadata ) {
+        zend_string* old_name = stmt->bound_param_map == NULL ? NULL :
+            static_cast<zend_string*>( zend_hash_index_find_ptr( stmt->bound_param_map, item.first ));
+        std::string declared = old_name == NULL ? std::string() : std::string( ZSTR_VAL( old_name ), ZSTR_LEN( old_name ));
+        CHECK_CUSTOM_ERROR( old_name == NULL || std::count( names.begin(), names.end(), declared ) != 1,
+                            driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+            throw core::CoreException();
+        }
+        auto found = std::find( names.begin(), names.end(), declared );
+        metadata.emplace( static_cast<SQLUSMALLINT>( found - names.begin() ), item.second );
+    }
+
     HashTable* map = NULL;
     if ( !names.empty() ) {
         ALLOC_HASHTABLE( map );
@@ -586,6 +600,8 @@ void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
     for ( const auto& position : positions ) {
         position.first->paramno = position.second;
     }
+    driver_stmt->parameter_metadata.swap( metadata );
+    driver_stmt->parameter_sizes.clear();
     efree( const_cast<char*>( driver_stmt->direct_query_subst_string ));
     driver_stmt->direct_query_subst_string = estrndup( sql, sql_len );
     driver_stmt->direct_query_subst_string_len = sql_len;

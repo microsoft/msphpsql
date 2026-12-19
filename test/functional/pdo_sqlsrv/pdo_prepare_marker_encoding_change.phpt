@@ -54,11 +54,15 @@ $stmt->execute();
 echo sentSql($stmt, $char) . "\n";
 var_dump($stmt->fetch(PDO::FETCH_NUM));
 
-// direct query: the revealed :b can be bound, and the bound :a moves to its new position
+// direct query: the revealed :b can be bound, and the bound :a and its declaration move to its new position
+$declaration = array(PDO::SQLSRV_PARAM_DECLARED_STR_TYPE => PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR,
+    PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH => 1);
 $stmt = $conn->prepare("SELECT 1 AS $alias, :b AS b, 2 AS [c], :a AS a", array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->setAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA, array('a' => $declaration));
 $stmt->bindValue(':a', 'A');
 $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
-$stmt->bindValue(':b', 'B');
+var_dump($stmt->getAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA) === array(2 => $declaration));
+$stmt->bindValue(':b', 'BBB');
 $stmt->execute();
 var_dump($stmt->fetch(PDO::FETCH_NUM));
 
@@ -85,11 +89,12 @@ array(2) {
   [1]=>
   string(2) "AB"
 }
+bool(true)
 array(4) {
   [0]=>
   string(1) "1"
   [1]=>
-  string(1) "B"
+  string(3) "BBB"
   [2]=>
   string(1) "2"
   [3]=>
@@ -101,7 +106,7 @@ array(4) {
   [0]=>
   string(1) "1"
   [1]=>
-  string(1) "B"
+  string(3) "BBB"
   [2]=>
   string(1) "2"
   [3]=>

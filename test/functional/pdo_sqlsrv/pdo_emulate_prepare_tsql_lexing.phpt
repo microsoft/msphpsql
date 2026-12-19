@@ -80,6 +80,9 @@ var_dump($stmt->fetch(PDO::FETCH_ASSOC));
 // direct queries locate their markers again when the statement encoding changes after prepare
 $direct = array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true);
 $stmt = $conn->prepare("SELECT :b AS b, :a AS a /* :c */", $direct);
+$stmt->setAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA, array('a' => array(
+    PDO::SQLSRV_PARAM_DECLARED_STR_TYPE => PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR,
+    PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH => 1)));
 $stmt->bindValue(':a', '1');
 $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
 $stmt->bindValue(':b', '2');
