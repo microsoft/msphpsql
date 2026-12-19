@@ -89,6 +89,9 @@ $stmt->bindValue(':b', '2');
 $stmt->execute();
 var_dump($stmt->fetch(PDO::FETCH_NUM));
 $stmt = $conn->prepare("SELECT ? AS a", $direct);
+$stmt->setAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA, array(1 => array(
+    PDO::SQLSRV_PARAM_DECLARED_STR_TYPE => PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR,
+    PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH => 1)));
 $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
 $stmt->execute(array('x'));
 var_dump($stmt->fetch(PDO::FETCH_NUM));
