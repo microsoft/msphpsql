@@ -863,6 +863,7 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
             }
             driver_stmt->direct_query_subst_string = estrdup( sql );
             driver_stmt->direct_query_subst_string_len = sql_len;
+            driver_stmt->direct_query_system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
         }
 
         sql_rewrite_zstr.reset();

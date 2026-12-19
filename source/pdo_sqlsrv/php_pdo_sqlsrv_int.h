@@ -235,6 +235,15 @@ bool pdo_sqlsrv_query_uses_system_encoding( _In_ sqlsrv_stmt* stmt );
 // PDO scanner hook so that PDO core finds placeholders exactly where SQL Server would.
 int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
 
+// Rewrites named markers to positional ones as pdo_parse_params does with pdo_sqlsrv_sql_scanner.
+// names receives each named marker, with its colon, in query order; rewritten is set only if there are any.
+// Returns false if named and positional markers are mixed.
+bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
+                                       _Inout_ std::vector<std::string>& names );
+
+// Locates a direct query's markers again if its query encoding has changed how they lex.
+void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt );
+
 // Identifies the statement for the scanner while the driver calls pdo_parse_params itself.
 class pdo_sqlsrv_sql_scan_scope
 {
@@ -340,6 +349,7 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
         direct_query_subst_string_len( 0 ),
         placeholders(NULL),
         placeholders_system_encoding( false ),
+        direct_query_system_encoding( false ),
         bound_column_param_types( NULL ),
         fetch_numeric( false ),
         fetch_datetime( false )
@@ -365,6 +375,7 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
     size_t direct_query_subst_string_len;        // length of query string used for direct queries
     HashTable* placeholders;                    // hashtable of named placeholders to keep track of params ordering in emulate prepare
     bool placeholders_system_encoding;          // query encoding the placeholders were located with
+    bool direct_query_system_encoding;          // query encoding the direct query's named markers were located with
 
     pdo_param_type* bound_column_param_types;
     bool fetch_numeric;

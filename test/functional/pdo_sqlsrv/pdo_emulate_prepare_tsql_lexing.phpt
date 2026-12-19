@@ -5,7 +5,8 @@ With PDO::ATTR_EMULATE_PREPARES, markers inside nested block comments, line comm
 or LF), strings, and delimited identifiers are not parameters. Only the remaining markers are bound,
 and bound values remain literals. The SQL sent to the server is checked with debugDumpParams()
 because the ODBC driver may reject marker characters that SQL Server treats as comment text.
-Native prepares rewrite only the remaining named markers to positional ones, in order.
+Native prepares rewrite only the remaining named markers to positional ones, in order. Direct queries
+locate their markers again when the statement encoding changes after prepare.
 --ENV--
 PHPT_EXEC=true
 --SKIPIF--
@@ -76,6 +77,19 @@ $stmt = $conn->prepare("SELECT :b AS [col :x], :a AS a, ':q' AS q /* outer /* in
 $stmt->execute(array(':a' => '1', ':c' => '3', ':b' => '2'));
 var_dump($stmt->fetch(PDO::FETCH_ASSOC));
 
+// direct queries locate their markers again when the statement encoding changes after prepare
+$direct = array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true);
+$stmt = $conn->prepare("SELECT :b AS b, :a AS a /* :c */", $direct);
+$stmt->bindValue(':a', '1');
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->bindValue(':b', '2');
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+$stmt = $conn->prepare("SELECT ? AS a", $direct);
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->execute(array('x'));
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
 unset($stmt);
 unset($conn);
 echo "Done\n";
@@ -112,5 +126,15 @@ array(4) {
   string(2) ":q"
   ["c"]=>
   string(1) "3"
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  [1]=>
+  string(1) "1"
+}
+array(1) {
+  [0]=>
+  string(1) "x"
 }
 Done

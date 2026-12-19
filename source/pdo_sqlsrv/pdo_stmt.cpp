@@ -518,6 +518,80 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
     return 1;
 }
 
+namespace {
+
+void free_marker_name( _Inout_ zval* el )
+{
+    zend_string_release( static_cast<zend_string*>( Z_PTR_P( el )));
+}
+
+}
+
+// Direct queries convert their text with the query encoding in effect at execution, while PDO maps named
+// markers to positions at prepare. If the encoding has changed how the markers lex, locate them again so
+// PDO's map, the bound positions and the text sent to the server stay in sync.
+void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
+{
+    pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
+    if ( !driver_stmt->direct_query || stmt->supports_placeholders == PDO_PLACEHOLDER_NONE ) {
+        return;
+    }
+    bool system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
+    if ( system_encoding == driver_stmt->direct_query_system_encoding ) {
+        return;
+    }
+
+    std::string rewritten;
+    std::vector<std::string> names;
+    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, system_encoding, rewritten, names ),
+                        driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+        throw core::CoreException();
+    }
+
+    // every bound name must still be a marker; find the new positions before changing anything
+    std::vector<std::pair<pdo_bound_param_data*, zend_long>> positions;
+    if ( stmt->bound_params != NULL ) {
+        zval* entry;
+        ZEND_HASH_FOREACH_VAL( stmt->bound_params, entry ) {
+            pdo_bound_param_data* param = static_cast<pdo_bound_param_data*>( Z_PTR_P( entry ));
+            if ( param->name == NULL ) {
+                continue;
+            }
+            auto found = std::find_if( names.begin(), names.end(), [param]( const std::string& name ) {
+                return name.size() == ZSTR_LEN( param->name ) && memcmp( name.data(), ZSTR_VAL( param->name ), name.size() ) == 0;
+            });
+            CHECK_CUSTOM_ERROR( found == names.end(), driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                throw core::CoreException();
+            }
+            positions.emplace_back( param, static_cast<zend_long>( found - names.begin() ));
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    HashTable* map = NULL;
+    if ( !names.empty() ) {
+        ALLOC_HASHTABLE( map );
+        zend_hash_init( map, 13, NULL, free_marker_name, 0 );
+        for ( size_t i = 0; i < names.size(); ++i ) {
+            zend_hash_index_update_ptr( map, i, zend_string_init( names[i].data(), names[i].size(), 0 ));
+        }
+    }
+    const char* sql = names.empty() ? ZSTR_VAL( stmt->query_string ) : rewritten.data();
+    size_t sql_len = names.empty() ? ZSTR_LEN( stmt->query_string ) : rewritten.size();
+
+    if ( stmt->bound_param_map != NULL ) {
+        zend_hash_destroy( stmt->bound_param_map );
+        FREE_HASHTABLE( stmt->bound_param_map );
+    }
+    stmt->bound_param_map = map;
+    for ( const auto& position : positions ) {
+        position.first->paramno = position.second;
+    }
+    efree( const_cast<char*>( driver_stmt->direct_query_subst_string ));
+    driver_stmt->direct_query_subst_string = estrndup( sql, sql_len );
+    driver_stmt->direct_query_subst_string_len = sql_len;
+    driver_stmt->direct_query_system_encoding = system_encoding;
+}
+
 // pdo_sqlsrv_stmt_execute
 // Maps to PDOStatement::Execute. Executes the prepared statement.
 // Parameters:
@@ -534,6 +608,9 @@ int pdo_sqlsrv_stmt_execute( _Inout_ pdo_stmt_t *stmt )
 
         pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
         SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_execute: driver_data object was null" );
+
+        // the connection encoding may have changed since prepare
+        pdo_sqlsrv_sync_direct_query( stmt );
 
         if (!driver_stmt->parameter_metadata.empty()) {
             size_t matched = 0;
@@ -998,8 +1075,18 @@ int pdo_sqlsrv_stmt_set_attr( _Inout_ pdo_stmt_t *stmt, _In_ zend_long attr, _In
                 break;
 
             case SQLSRV_ATTR_ENCODING:
+            {
+                SQLSRV_ENCODING previous = driver_stmt->encoding();
                 set_stmt_encoding( driver_stmt, val );
+                try {
+                    pdo_sqlsrv_sync_direct_query( stmt );
+                }
+                catch( core::CoreException& ) {
+                    driver_stmt->set_encoding( previous );
+                    throw;
+                }
                 break;
+            }
 
             case PDO_ATTR_CURSOR:
                 THROW_PDO_ERROR( driver_stmt, PDO_SQLSRV_ERROR_CURSOR_ATTR_AT_PREPARE_ONLY );
@@ -1408,6 +1495,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
 
                     pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
                     SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_param_hook: driver_data object was null" );
+
+                    // parameters are bound before execution, so their positions must already match the query text
+                    pdo_sqlsrv_sync_direct_query( stmt );
 
                     // prepare for binding parameters by flushing anything remaining in the result set
                     if( driver_stmt->executed && !driver_stmt->past_next_result_end ) {

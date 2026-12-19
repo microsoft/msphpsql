@@ -390,6 +390,43 @@ int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s )
     return pdo_sqlsrv_lex_sql_token( s->cur, s->end - 1, system_encoding, &s->cur );
 }
 
+bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
+                                       _Inout_ std::vector<std::string>& names )
+{
+    const char* begin = ZSTR_VAL( sql );
+    const char* end = begin + ZSTR_LEN( sql );
+    const char* cur = begin;
+    const char* next = NULL;
+    bool positional = false;
+    std::string text;
+    int token;
+
+    rewritten.clear();
+    names.clear();
+    while (( token = pdo_sqlsrv_lex_sql_token( cur, end, system_encoding, &next )) != PDO_SQLSRV_SQL_TOKEN_EOI ) {
+        // like PDO, a marker directly after an alphanumeric byte is text
+        if ( token == PDO_SQLSRV_SQL_TOKEN_BIND && !( cur > begin && isalnum( static_cast<unsigned char>( cur[-1] )))) {
+            names.emplace_back( cur, static_cast<size_t>( next - cur ));
+            text += '?';
+        }
+        else {
+            positional = positional || token == PDO_SQLSRV_SQL_TOKEN_BIND_POS;
+            text.append( cur, static_cast<size_t>( next - cur ));
+        }
+        cur = next;
+    }
+
+    if ( names.empty() ) {
+        return true;
+    }
+    if ( positional ) {
+        names.clear();
+        return false;
+    }
+    rewritten.swap( text );
+    return true;
+}
+
 // Primary function which parses the connection string/DSN.
 void conn_string_parser:: parse_conn_string( void )
 {

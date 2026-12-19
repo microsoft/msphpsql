@@ -1,0 +1,110 @@
+--TEST--
+Placeholders follow a statement encoding change made after prepare
+--DESCRIPTION--
+Requires Linux and an installed GBK/GB2312, Big5 or CP932 locale. The query uses a double-byte
+character whose trail byte is '[', which opens a delimited identifier only when the query text is
+read as UTF-8. Switching the statement to SQLSRV_ENCODING_SYSTEM therefore reveals the markers after
+it: an emulated prepare must quote the revealed marker with its own binding, and a direct query must
+rebuild its named marker positions so that the revealed marker can be bound.
+--SKIPIF--
+<?php
+require('skipif_unix_ansitests.inc');
+require(__DIR__ . '/../inc/command_text_encoding.inc');
+if (commandTextLocale() === false) {
+    die('skip requires Linux with an installed GBK/GB2312, Big5 or CP932 locale');
+}
+?>
+--FILE--
+<?php
+require_once('MsCommon.inc');
+require(__DIR__ . '/../inc/command_text_encoding.inc');
+checkCommandText(commandTextLocale() !== false, 'Legacy locale unavailable');
+
+$locale = setlocale(LC_CTYPE, 0);
+if (preg_match('/\.(BIG5|CP950)$/i', $locale)) {
+    $char = "\xA4\x5B";
+} elseif (preg_match('/\.CP932$/i', $locale)) {
+    $char = "\x8E\x5B";
+} else {
+    $char = "\x81\x5B";
+}
+$alias = "a$char";
+
+function sentSql($stmt, $char)
+{
+    ob_start();
+    $stmt->debugDumpParams();
+    $dump = ob_get_clean();
+    if (!preg_match('/^Sent SQL: \[\d+\] (.*?)\r?\nParams:/ms', $dump, $matches)) {
+        return "no substitution:\n$dump";
+    }
+    return str_replace($char, '<c>', $matches[1]);
+}
+
+$conn = connect();
+
+// emulated: the revealed marker keeps its binary binding
+$stmt = $conn->prepare("SELECT ? AS $alias, ? AS b", array(PDO::ATTR_EMULATE_PREPARES => true));
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$text = 'x';
+$binary = 'AB';
+$stmt->bindParam(1, $text, PDO::PARAM_STR);
+$stmt->bindParam(2, $binary, PDO::PARAM_LOB, 0, PDO::SQLSRV_ENCODING_BINARY);
+$stmt->execute();
+echo sentSql($stmt, $char) . "\n";
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// direct query: the revealed :b can be bound, and the bound :a moves to its new position
+$stmt = $conn->prepare("SELECT 1 AS $alias, :b AS b, 2 AS [c], :a AS a", array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->bindValue(':a', 'A');
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->bindValue(':b', 'B');
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// hiding a bound marker again is rejected and keeps the current encoding
+try {
+    $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_UTF8);
+    echo "encoding changed\n";
+} catch (PDOException $e) {
+    echo $e->getMessage() . "\n";
+}
+var_dump($stmt->getAttribute(PDO::SQLSRV_ATTR_ENCODING) === PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+unset($stmt);
+unset($conn);
+echo "Done\n";
+?>
+--EXPECT--
+SELECT 'x' AS a<c>, 0x4142 AS b
+array(2) {
+  [0]=>
+  string(1) "x"
+  [1]=>
+  string(2) "AB"
+}
+array(4) {
+  [0]=>
+  string(1) "1"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "2"
+  [3]=>
+  string(1) "A"
+}
+SQLSTATE[IMSSP]: An error occurred substituting the named parameters.
+bool(true)
+array(4) {
+  [0]=>
+  string(1) "1"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "2"
+  [3]=>
+  string(1) "A"
+}
+Done
