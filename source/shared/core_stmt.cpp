@@ -3231,7 +3231,7 @@ void sqlsrv_param_inout::preserve_output_buffer()
 namespace {
 thread_local std::vector<zval> deferred_output_values;
 thread_local unsigned discard_scope_depth = 0;
-output_discard_diag_hook diag_hook = nullptr;
+thread_local output_discard_diag_hook diag_hook = nullptr;
 
 void discard_output_value(zval* value_z)
 {
