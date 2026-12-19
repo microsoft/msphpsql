@@ -236,6 +236,7 @@ PHP_RINIT_FUNCTION(pdo_sqlsrv)
     }
 #endif
 
+    reset_output_discard_state();
     PDO_LOG_NOTICE("pdo_sqlsrv: entering rinit");
  
     return SUCCESS;
@@ -250,6 +251,7 @@ PHP_RSHUTDOWN_FUNCTION(pdo_sqlsrv)
     SQLSRV_UNUSED( module_number );
     SQLSRV_UNUSED( type );
 
+    reset_output_discard_state();
     PDO_LOG_NOTICE("pdo_sqlsrv: entering rshutdown");
 
     return SUCCESS;
