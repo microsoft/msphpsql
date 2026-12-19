@@ -1881,6 +1881,11 @@ struct output_discard_scope {
 // Clears deferred-output state at request boundaries (Zend bailouts bypass the scope destructor).
 void reset_output_discard_state();
 
+// Lets an extension keep its own diagnostic lists intact while deferred output destructors run.
+// detach=true moves the lists into saved[2]; detach=false discards new lists and moves saved[2] back.
+typedef void (*output_discard_diag_hook)(zval* saved, bool detach);
+void set_output_discard_diag_hook(output_discard_diag_hook hook);
+
 // *** statement functions ***
 sqlsrv_stmt* core_sqlsrv_create_stmt( _Inout_ sqlsrv_conn* conn, _In_ driver_stmt_factory stmt_factory, _In_opt_ HashTable* options_ht,
                                       _In_opt_ const stmt_option valid_stmt_opts[], _In_ error_callback const err, _In_opt_ void* driver );

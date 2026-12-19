@@ -3231,6 +3231,7 @@ void sqlsrv_param_inout::preserve_output_buffer()
 namespace {
 thread_local std::vector<zval> deferred_output_values;
 thread_local unsigned discard_scope_depth = 0;
+output_discard_diag_hook diag_hook = nullptr;
 
 void discard_output_value(zval* value_z)
 {
@@ -3253,6 +3254,16 @@ output_discard_scope::~output_discard_scope()
     if (--discard_scope_depth > 0) {
         return;
     }
+    if (deferred_output_values.empty()) {
+        return;
+    }
+    // A destructor may call SQLSRV APIs that reset diagnostics, so keep the outer call's lists.
+    zval saved[2];
+    ZVAL_NULL(&saved[0]);
+    ZVAL_NULL(&saved[1]);
+    if (diag_hook) {
+        diag_hook(saved, true);
+    }
     // A destructor may run API calls that queue more values, so drain until empty.
     ++discard_scope_depth;
     while (!deferred_output_values.empty()) {
@@ -3261,6 +3272,14 @@ output_discard_scope::~output_discard_scope()
         zval_ptr_dtor(&value);
     }
     --discard_scope_depth;
+    if (diag_hook) {
+        diag_hook(saved, false);
+    }
+}
+
+void set_output_discard_diag_hook(output_discard_diag_hook hook)
+{
+    diag_hook = hook;
 }
 
 // Zend bailouts longjmp past the scope destructor, so request boundaries reset the state. Queued values

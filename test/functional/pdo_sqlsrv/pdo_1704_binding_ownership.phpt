@@ -113,19 +113,17 @@ try {
     // A later parameter failing while binding must not poison the statement for a corrected retry.
     $stmt = $conn->prepare('SELECT ?, CAST(? AS varchar(10))');
     $earlier = 5;
-    $stream = fopen('php://memory', 'r');
-    fclose($stream);
+    $later = 'abc';
     $stmt->bindParam(1, $earlier, PDO::PARAM_INT);
-    $stmt->bindParam(2, $stream, PDO::PARAM_LOB);
+    // An output LOB is rejected inside the EXEC_PRE hook after parameter 1 was bound.
+    $stmt->bindParam(2, $later, PDO::PARAM_LOB, 16);
     try {
         $stmt->execute();
         var_dump(false);
     } catch (PDOException $e) {
-        var_dump(strpos($e->getMessage(), 'reading from a PHP stream') !== false);
+        var_dump(strpos($e->getMessage(), 'invalid PHP type') !== false);
     }
-    $stream = fopen('php://memory', 'w+');
-    fwrite($stream, 'abc');
-    rewind($stream);
+    $stmt->bindParam(2, $later, PDO::PARAM_STR);
     $stmt->execute();
     var_dump($stmt->fetch(PDO::FETCH_NUM) === ['5', 'abc']);
     $stmt->closeCursor();

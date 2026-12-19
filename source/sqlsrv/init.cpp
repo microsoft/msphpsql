@@ -654,6 +654,22 @@ PHP_MSHUTDOWN_FUNCTION(sqlsrv)
 // (such as return values from stored procedures), add them to this collection and they won't be
 // returned as errors.  Or you could just set WarningsReturnAsErrors to false.
 
+// Keeps sqlsrv_errors()/sqlsrv_warnings() of the outer call while deferred output destructors run.
+static void output_discard_diagnostics(zval* saved, bool detach)
+{
+    if (detach) {
+        ZVAL_COPY_VALUE(&saved[0], &SQLSRV_G(errors));
+        ZVAL_COPY_VALUE(&saved[1], &SQLSRV_G(warnings));
+        ZVAL_NULL(&SQLSRV_G(errors));
+        ZVAL_NULL(&SQLSRV_G(warnings));
+    }
+    else {
+        reset_errors();
+        ZVAL_COPY_VALUE(&SQLSRV_G(errors), &saved[0]);
+        ZVAL_COPY_VALUE(&SQLSRV_G(warnings), &saved[1]);
+    }
+}
+
 PHP_RINIT_FUNCTION(sqlsrv)
 {
     SQLSRV_UNUSED( module_number );
@@ -668,6 +684,7 @@ PHP_RINIT_FUNCTION(sqlsrv)
 	ZVAL_NULL( &SQLSRV_G( warnings ));
    
     reset_output_discard_state();
+    set_output_discard_diag_hook(output_discard_diagnostics);
     LOG_FUNCTION( "PHP_RINIT for php_sqlsrv" );
 
     // Preserve numeric INI parsing, including base-0 conversion for boolean settings.

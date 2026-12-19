@@ -6,6 +6,12 @@ Manual stream send keeps finalized and unfinished outputs intact when an output 
 <?php
 require_once('MsCommon.inc');
 
+class FreesOther {
+    public function __destruct() {
+        sqlsrv_free_stmt($GLOBALS['other']);
+    }
+}
+
 $conn = connect();
 $proc = 'srv_1704_manual_send_output';
 dropProc($conn, $proc);
@@ -27,6 +33,8 @@ $stmt = sqlsrv_prepare($conn, "{CALL $proc (?, ?, ?)}", [
     [&$second, SQLSRV_PARAM_OUT, SQLSRV_PHPTYPE_STRING('UTF-8'), SQLSRV_SQLTYPE_NVARCHAR(4)],
 ], ['SendStreamParamsAtExec' => false]);
 var_dump(sqlsrv_execute($stmt));
+$other = sqlsrv_query($conn, 'SELECT 1');
+$first = new FreesOther();
 $result = true;
 $sends = 0;
 while ($result = sqlsrv_send_stream_data($stmt)) {
