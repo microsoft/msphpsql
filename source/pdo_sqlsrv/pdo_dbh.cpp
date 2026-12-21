@@ -598,6 +598,7 @@ struct pdo_dbh_methods pdo_sqlsrv_dbh_methods = {
 pdo_sqlsrv_dbh::pdo_sqlsrv_dbh( _In_ SQLHANDLE h, _In_ error_callback e, _In_ void* driver ) :
     sqlsrv_conn( h, e, driver, SQLSRV_ENCODING_UTF8 ),
     stmts( NULL ),
+    direct_queries( NULL ),
     direct_query( false ),
     query_timeout( QUERY_TIMEOUT_INVALID ),
     client_buffer_max_size( PDO_SQLSRV_G( client_buffer_max_size )),
@@ -884,6 +885,9 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
         }
 
         stmt->driver_data = driver_stmt;
+        if ( driver_stmt->direct_query && stmt->supports_placeholders != PDO_PLACEHOLDER_NONE ) {
+            pdo_sqlsrv_track_direct_query( driver_stmt );
+        }
         driver_stmt.transferred();
     }
     // everything is cleaned up by this point
@@ -1158,6 +1162,7 @@ bool pdo_sqlsrv_dbh_set_attr(_Inout_ pdo_dbh_t *dbh, _In_ zend_long attr, _Inout
                 if( Z_TYPE_P( val ) != IS_LONG ) {
                     THROW_PDO_ERROR( driver_dbh, PDO_SQLSRV_ERROR_INVALID_ENCODING );
                 }
+                SQLSRV_ENCODING previous = driver_dbh->encoding();
                 attr_value = Z_LVAL_P( val );
                 switch( attr_value ) {
 
@@ -1173,6 +1178,13 @@ bool pdo_sqlsrv_dbh_set_attr(_Inout_ pdo_dbh_t *dbh, _In_ zend_long attr, _Inout
                     default:
                         THROW_PDO_ERROR( driver_dbh, PDO_SQLSRV_ERROR_INVALID_ENCODING );
                         break;
+                }
+                try {
+                    pdo_sqlsrv_sync_connection_direct_queries( driver_dbh );
+                }
+                catch( core::CoreException& ) {
+                    driver_dbh->set_encoding( previous );
+                    throw;
                 }
             }
             break;

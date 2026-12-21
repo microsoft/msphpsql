@@ -93,8 +93,20 @@ $stmt->setAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA, array(1 => array(
     PDO::SQLSRV_PARAM_DECLARED_STR_TYPE => PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR,
     PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH => 1)));
 $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+var_dump($stmt->getAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA) === array(1 => array(
+    PDO::SQLSRV_PARAM_DECLARED_STR_TYPE => PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR,
+    PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH => 1)));
 $stmt->execute(array('x'));
 var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// a connection encoding change applies to its direct queries before PDO resolves parameter names
+$stmt = $conn->prepare("SELECT :b AS b, :a AS a", $direct);
+$stmt->bindValue(':a', '1');
+$conn->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->bindValue(':b', '2');
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+$conn->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_UTF8);
 
 unset($stmt);
 unset($conn);
@@ -139,8 +151,15 @@ array(2) {
   [1]=>
   string(1) "1"
 }
+bool(true)
 array(1) {
   [0]=>
   string(1) "x"
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  [1]=>
+  string(1) "1"
 }
 Done

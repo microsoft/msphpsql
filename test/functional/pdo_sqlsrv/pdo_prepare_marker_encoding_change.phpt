@@ -77,6 +77,23 @@ var_dump($stmt->getAttribute(PDO::SQLSRV_ATTR_ENCODING) === PDO::SQLSRV_ENCODING
 $stmt->execute();
 var_dump($stmt->fetch(PDO::FETCH_NUM));
 
+// a connection encoding change applies before PDO resolves the newly visible name
+$stmt = $conn->prepare("SELECT 1 AS $alias, :b AS b, :a AS a", array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->bindValue(':a', 'A');
+$conn->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->bindValue(':b', 'B');
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// a connection change that would hide a bound marker is rejected and keeps the connection encoding
+try {
+    $conn->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_UTF8);
+    echo "encoding changed\n";
+} catch (PDOException $e) {
+    echo $e->getMessage() . "\n";
+}
+var_dump($conn->getAttribute(PDO::SQLSRV_ATTR_ENCODING) === PDO::SQLSRV_ENCODING_SYSTEM);
+
 unset($stmt);
 unset($conn);
 echo "Done\n";
@@ -112,4 +129,14 @@ array(4) {
   [3]=>
   string(1) "A"
 }
+array(3) {
+  [0]=>
+  string(1) "1"
+  [1]=>
+  string(1) "B"
+  [2]=>
+  string(1) "A"
+}
+SQLSTATE[IMSSP]: An error occurred substituting the named parameters.
+bool(true)
 Done

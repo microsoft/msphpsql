@@ -241,8 +241,18 @@ int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
 bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
                                        _Inout_ std::vector<std::string>& names );
 
+struct pdo_sqlsrv_dbh;
+struct pdo_sqlsrv_stmt;
+
 // Locates a direct query's markers again if its query encoding has changed how they lex.
 void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt );
+
+// Applies a connection encoding change to its direct queries, or throws without changing any of them.
+void pdo_sqlsrv_sync_connection_direct_queries( _Inout_ pdo_sqlsrv_dbh* dbh );
+
+// Adds a direct query to, or removes it from, its connection's list.
+void pdo_sqlsrv_track_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt );
+void pdo_sqlsrv_untrack_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt );
 
 // Identifies the statement for the scanner while the driver calls pdo_parse_params itself.
 class pdo_sqlsrv_sql_scan_scope
@@ -285,6 +295,7 @@ int pdo_sqlsrv_db_handle_factory( _Inout_ pdo_dbh_t *dbh, _In_opt_ zval *driver_
 struct pdo_sqlsrv_dbh : public sqlsrv_conn {
 
     zval* stmts;
+    pdo_sqlsrv_stmt* direct_queries;    // direct queries with parameter markers, which follow encoding changes
     bool direct_query;
     long query_timeout;
     zend_long client_buffer_max_size;
@@ -350,6 +361,8 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
         placeholders(NULL),
         placeholders_system_encoding( false ),
         direct_query_system_encoding( false ),
+        prev_direct_query( NULL ),
+        next_direct_query( NULL ),
         bound_column_param_types( NULL ),
         fetch_numeric( false ),
         fetch_datetime( false )
@@ -376,6 +389,8 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
     HashTable* placeholders;                    // hashtable of named placeholders to keep track of params ordering in emulate prepare
     bool placeholders_system_encoding;          // query encoding the placeholders were located with
     bool direct_query_system_encoding;          // query encoding the direct query's named markers were located with
+    pdo_sqlsrv_stmt* prev_direct_query;         // links in the connection's list of direct queries
+    pdo_sqlsrv_stmt* next_direct_query;
 
     pdo_param_type* bound_column_param_types;
     bool fetch_numeric;

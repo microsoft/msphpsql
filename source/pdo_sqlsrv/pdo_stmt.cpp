@@ -494,6 +494,8 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
         driver_stmt->placeholders = NULL;
     }
 
+    pdo_sqlsrv_untrack_direct_query( driver_stmt );
+
     // Consume all pending result sets before freeing the statement handle.
     // When MARS is enabled, freeing a statement with unconsumed results causes
     // the ODBC driver to cancel the batch execution, which can roll back
@@ -525,31 +527,38 @@ void free_marker_name( _Inout_ zval* el )
     zend_string_release( static_cast<zend_string*>( Z_PTR_P( el )));
 }
 
-}
+// A direct query's named markers located again under a new query encoding, ready to replace the current state.
+struct direct_query_remap {
+    pdo_stmt_t* stmt;
+    bool system_encoding;
+    std::string rewritten;
+    std::vector<std::string> names;
+    std::vector<std::pair<pdo_bound_param_data*, zend_long>> positions;
+    std::map<SQLUSMALLINT, pdo_sqlsrv_param_metadata> metadata;
+};
 
 // Direct queries convert their text with the query encoding in effect at execution, while PDO maps named
-// markers to positions at prepare. If the encoding has changed how the markers lex, locate them again so
-// PDO's map, the bound positions and the text sent to the server stay in sync.
-void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
+// markers to positions at prepare. Returns false if the encoding has not changed how the markers lex.
+// Validates the new locations without changing anything, reporting errors on ctx.
+bool plan_direct_query_remap( _In_ pdo_stmt_t* stmt, _Inout_ sqlsrv_context& ctx, _Inout_ direct_query_remap& remap )
 {
     pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
     if ( !driver_stmt->direct_query || stmt->supports_placeholders == PDO_PLACEHOLDER_NONE ) {
-        return;
+        return false;
     }
-    bool system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
-    if ( system_encoding == driver_stmt->direct_query_system_encoding ) {
-        return;
+    remap.stmt = stmt;
+    remap.system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
+    if ( remap.system_encoding == driver_stmt->direct_query_system_encoding ) {
+        return false;
     }
 
-    std::string rewritten;
-    std::vector<std::string> names;
-    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, system_encoding, rewritten, names ),
-                        driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+    std::vector<std::string>& names = remap.names;
+    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, remap.system_encoding, remap.rewritten, names ),
+                        ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
         throw core::CoreException();
     }
 
-    // every bound name must still be a marker; find the new positions before changing anything
-    std::vector<std::pair<pdo_bound_param_data*, zend_long>> positions;
+    // every bound name must still be a marker
     if ( stmt->bound_params != NULL ) {
         zval* entry;
         ZEND_HASH_FOREACH_VAL( stmt->bound_params, entry ) {
@@ -560,58 +569,116 @@ void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
             auto found = std::find_if( names.begin(), names.end(), [param]( const std::string& name ) {
                 return name.size() == ZSTR_LEN( param->name ) && memcmp( name.data(), ZSTR_VAL( param->name ), name.size() ) == 0;
             });
-            CHECK_CUSTOM_ERROR( found == names.end(), driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+            CHECK_CUSTOM_ERROR( found == names.end(), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
                 throw core::CoreException();
             }
-            positions.emplace_back( param, static_cast<zend_long>( found - names.begin() ));
+            remap.positions.emplace_back( param, static_cast<zend_long>( found - names.begin() ));
         } ZEND_HASH_FOREACH_END();
     }
 
     // parameter metadata is keyed by the position of the marker it was declared for; positional queries have no
     // name map and their positions are unchanged, while named declarations move with their names
-    std::map<SQLUSMALLINT, pdo_sqlsrv_param_metadata> metadata;
     if ( stmt->bound_param_map == NULL && names.empty() ) {
-        metadata = driver_stmt->parameter_metadata;
+        remap.metadata = driver_stmt->parameter_metadata;
     }
     else for ( const auto& item : driver_stmt->parameter_metadata ) {
         zend_string* old_name = stmt->bound_param_map == NULL ? NULL :
             static_cast<zend_string*>( zend_hash_index_find_ptr( stmt->bound_param_map, item.first ));
         std::string declared = old_name == NULL ? std::string() : std::string( ZSTR_VAL( old_name ), ZSTR_LEN( old_name ));
         CHECK_CUSTOM_ERROR( old_name == NULL || std::count( names.begin(), names.end(), declared ) != 1,
-                            driver_stmt, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                            ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
             throw core::CoreException();
         }
         auto found = std::find( names.begin(), names.end(), declared );
-        metadata.emplace( static_cast<SQLUSMALLINT>( found - names.begin() ), item.second );
+        remap.metadata.emplace( static_cast<SQLUSMALLINT>( found - names.begin() ), item.second );
     }
+    return true;
+}
 
+// Replaces PDO's name map, the bound positions, the parameter metadata and the query text together.
+void commit_direct_query_remap( _Inout_ direct_query_remap& remap )
+{
+    pdo_stmt_t* stmt = remap.stmt;
+    pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
     HashTable* map = NULL;
-    if ( !names.empty() ) {
+    if ( !remap.names.empty() ) {
         ALLOC_HASHTABLE( map );
         zend_hash_init( map, 13, NULL, free_marker_name, 0 );
-        for ( size_t i = 0; i < names.size(); ++i ) {
-            zend_hash_index_update_ptr( map, i, zend_string_init( names[i].data(), names[i].size(), 0 ));
+        for ( size_t i = 0; i < remap.names.size(); ++i ) {
+            zend_hash_index_update_ptr( map, i, zend_string_init( remap.names[i].data(), remap.names[i].size(), 0 ));
         }
     }
-    const char* sql = names.empty() ? ZSTR_VAL( stmt->query_string ) : rewritten.data();
-    size_t sql_len = names.empty() ? ZSTR_LEN( stmt->query_string ) : rewritten.size();
+    const char* sql = remap.names.empty() ? ZSTR_VAL( stmt->query_string ) : remap.rewritten.data();
+    size_t sql_len = remap.names.empty() ? ZSTR_LEN( stmt->query_string ) : remap.rewritten.size();
 
     if ( stmt->bound_param_map != NULL ) {
         zend_hash_destroy( stmt->bound_param_map );
         FREE_HASHTABLE( stmt->bound_param_map );
     }
     stmt->bound_param_map = map;
-    for ( const auto& position : positions ) {
+    for ( const auto& position : remap.positions ) {
         position.first->paramno = position.second;
     }
-    driver_stmt->parameter_metadata.swap( metadata );
+    driver_stmt->parameter_metadata.swap( remap.metadata );
     driver_stmt->parameter_sizes.clear();
     efree( const_cast<char*>( driver_stmt->direct_query_subst_string ));
     driver_stmt->direct_query_subst_string = estrndup( sql, sql_len );
     driver_stmt->direct_query_subst_string_len = sql_len;
-    driver_stmt->direct_query_system_encoding = system_encoding;
+    driver_stmt->direct_query_system_encoding = remap.system_encoding;
 }
 
+}
+
+void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
+{
+    direct_query_remap remap;
+    if ( plan_direct_query_remap( stmt, *static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data ), remap )) {
+        commit_direct_query_remap( remap );
+    }
+}
+
+void pdo_sqlsrv_sync_connection_direct_queries( _Inout_ pdo_sqlsrv_dbh* dbh )
+{
+    // PDO resolves parameter names before any driver hook, so the statements must follow the change now;
+    // validate them all before changing any
+    std::vector<direct_query_remap> remaps;
+    for ( pdo_sqlsrv_stmt* driver_stmt = dbh->direct_queries; driver_stmt != NULL; driver_stmt = driver_stmt->next_direct_query ) {
+        remaps.emplace_back();
+        if ( !plan_direct_query_remap( static_cast<pdo_stmt_t*>( driver_stmt->driver() ), *dbh, remaps.back() )) {
+            remaps.pop_back();
+        }
+    }
+    for ( auto& remap : remaps ) {
+        commit_direct_query_remap( remap );
+    }
+}
+
+void pdo_sqlsrv_track_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt )
+{
+    pdo_sqlsrv_dbh* dbh = static_cast<pdo_sqlsrv_dbh*>( driver_stmt->conn );
+    driver_stmt->prev_direct_query = NULL;
+    driver_stmt->next_direct_query = dbh->direct_queries;
+    if ( dbh->direct_queries != NULL ) {
+        dbh->direct_queries->prev_direct_query = driver_stmt;
+    }
+    dbh->direct_queries = driver_stmt;
+}
+
+void pdo_sqlsrv_untrack_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt )
+{
+    pdo_sqlsrv_dbh* dbh = static_cast<pdo_sqlsrv_dbh*>( driver_stmt->conn );
+    if ( driver_stmt->prev_direct_query != NULL ) {
+        driver_stmt->prev_direct_query->next_direct_query = driver_stmt->next_direct_query;
+    }
+    else if ( dbh->direct_queries == driver_stmt ) {
+        dbh->direct_queries = driver_stmt->next_direct_query;
+    }
+    if ( driver_stmt->next_direct_query != NULL ) {
+        driver_stmt->next_direct_query->prev_direct_query = driver_stmt->prev_direct_query;
+    }
+    driver_stmt->prev_direct_query = NULL;
+    driver_stmt->next_direct_query = NULL;
+}
 // pdo_sqlsrv_stmt_execute
 // Maps to PDOStatement::Execute. Executes the prepared statement.
 // Parameters:
