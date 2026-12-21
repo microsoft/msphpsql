@@ -3015,6 +3015,8 @@ void sqlsrv_param_inout::release_data()
         zval_ptr_dtor(&output_reference);
         ZVAL_UNDEF(&output_reference);
     }
+    // The destructor does not run on this cleanup path, so free the snapshot explicitly.
+    std::vector<unsigned char>().swap(delivered_bytes);
     sqlsrv_param::release_data();
 }
 
