@@ -42,12 +42,13 @@ jobs:
     HOMEBREW_NO_INSTALL_UPGRADE: '1'
     DOCKER_CONTEXT: 'colima'
     # Official Intel release binaries avoid compiling Go, Docker and Lima through Homebrew.
+    # The SHA-256 values are public release checksums, not secrets.
     dockerVersion: '29.10.2'
-    dockerSha256: '9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d'
+    dockerSha256: '9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d' # DevSkim: ignore DS173237
     limaVersion: '2.3.1'
-    limaSha256: '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf'
+    limaSha256: '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf' # DevSkim: ignore DS173237
     colimaVersion: '0.10.3'
-    colimaSha256: '3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b'
+    colimaSha256: '3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b' # DevSkim: ignore DS173237
   steps:
   - checkout: self
     clean: true
@@ -59,6 +60,7 @@ jobs:
       architecture: 'x64'
 
   - script: |
+      set -e
       python3 test/tools/test_macos_ci_setup.py
       python3 test/tools/test_retry_failed_tests.py
     displayName: 'Validate macOS Setup Scripts'
@@ -112,6 +114,7 @@ jobs:
         echo "##vso[task.prependpath]$RE2C_CACHE_DIR/bin"
       elif installed="$(brew list --formula --versions re2c)" && [[ -n "$installed" ]]; then
         echo "Reusing $installed"
+        cache_re2c=1
       else
         missing+=(re2c)
         cache_re2c=1

@@ -12,7 +12,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import retry_failed_tests  # noqa: E402
 
-# Fake runner: records its arguments; a test passes on the run number given by its .phpt content.
+# Fake runner: like run-tests.php, deletes each .diff before running and reports PASS, SKIP or FAIL.
+# A test's .phpt content is the run number it passes on, or "skip" to always report SKIP.
 FAKE_RUN_TESTS = r"""
 import pathlib, sys
 pathlib.Path("calls.txt").open("a").write(" ".join(sys.argv[1:]) + "\n")
@@ -20,10 +21,18 @@ for test in sys.argv[1:]:
     phpt = pathlib.Path(test)
     if phpt.suffix != ".phpt":
         continue
-    runs = int(phpt.read_text() or 0) - 1
+    phpt.with_suffix(".diff").unlink(missing_ok=True)
+    content = phpt.read_text()
+    if content == "skip":
+        print(f"SKIP Fake test [{test}] reason: environment")
+        continue
+    runs = int(content or 0) - 1
     phpt.write_text(str(runs))
     if runs <= 0:
-        phpt.with_suffix(".diff").unlink()
+        print(f"PASS Fake test [{test}]")
+    else:
+        print(f"FAIL Fake test [{test}]")
+        phpt.with_suffix(".diff").write_text("new diff")
 """
 
 
@@ -64,6 +73,14 @@ class RetryFailedTestsTests(unittest.TestCase):
         self.assertEqual(remaining, ["broken"])
         self.assertIn("Still failing after 2 retries: broken.phpt", output)
         self.assertNotIn("passed on retry: broken", output)
+
+    def test_skip_on_retry_keeps_original_failure(self):
+        code, output, calls, remaining = self.run_retry({"skips": "skip", "flaky": 1})
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(remaining, ["skips"])
+        self.assertNotIn("passed on retry: skips", output)
+        self.assertIn("Flaky test passed on retry: flaky.phpt", output)
 
     def test_no_retry_without_failures_or_with_too_many(self):
         code, output, calls, _ = self.run_retry({})

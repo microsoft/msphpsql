@@ -19,6 +19,10 @@ brew() {
             if [[ "$4" == re2c && ( "$SCENARIO" == missing || "$SCENARIO" == install_failure || "$SCENARIO" == cached_re2c ) ]]; then
                 return 1
             fi
+            if [[ "$4" == re2c ]]; then
+                mkdir -p "$brew_prefix/opt/re2c/bin"
+                printf '#!/usr/bin/env bash\necho "re2c 4.6"\n' > "$brew_prefix/opt/re2c/bin/re2c"
+            fi
             echo "$4 1.0" ;;
         install)
             echo "INSTALL $*"
@@ -202,9 +206,10 @@ class MacOSCISetupTests(unittest.TestCase):
             return result, output, installs, fetches, (root / "re2c-cache" / "bin" / "re2c").exists()
 
     def test_installed_tools_are_reused(self):
-        result, output, installs, fetches, _ = self.run_install("reuse")
+        result, output, installs, fetches, cached = self.run_install("reuse")
         self.assertEqual(result.returncode, 0, output)
         self.assertEqual((installs, fetches), ([], []))
+        self.assertTrue(cached, "Installed re2c was not copied into the pipeline cache")
         for tool in ("re2c", "Docker version", "limactl version", "colima version"):
             self.assertIn(f"Reusing {tool}", result.stdout)
 

@@ -3,15 +3,20 @@
 
 Usage: retry_failed_tests.py [--attempts N] [--max-failures N] [--dir DIR] -- RUN_TESTS_COMMAND...
 
-run-tests.php removes a test's .diff file when it passes, and test/functional/output.py
-reports a FAIL line whose .diff is gone as passed. This script always exits 0 when it
-runs successfully; the remaining .diff files and published results decide the outcome.
+run-tests.php removes a test's .diff file before running it, and test/functional/output.py
+reports a FAIL line whose .diff is gone as passed. A test only counts as fixed when the rerun
+prints PASS for it; otherwise its original .diff is restored. This script always exits 0 when
+it runs successfully; the remaining .diff files and published results decide the outcome.
 """
 
 import argparse
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+
+PASS_LINE = re.compile(r"^PASS .*\[(?P<test>[^\]]+\.phpt)\]")
 
 
 def failed_tests(directory):
@@ -20,6 +25,25 @@ def failed_tests(directory):
         for path in Path(directory).glob("*.diff")
         if path.with_suffix(".phpt").is_file()
     )
+
+
+def normalize(test):
+    return os.path.normcase(os.path.normpath(test))
+
+
+def rerun(command, tests):
+    """Run the tests, stream the output and return the tests reported as PASS."""
+    process = subprocess.Popen(command + tests, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace")
+    reported = set()
+    for line in process.stdout:
+        print(line, end="", flush=True)
+        match = PASS_LINE.match(line)
+        if match:
+            reported.add(normalize(match.group("test")))
+    process.wait()
+    return {test for test in tests
+            if any(path == normalize(test) or path.endswith(os.sep + normalize(test)) for path in reported)}
 
 
 def main(argv=None):
@@ -46,9 +70,17 @@ def main(argv=None):
     for attempt in range(1, args.attempts + 1):
         print(f"Retry {attempt}/{args.attempts}: rerunning {len(remaining)} failed test(s): {' '.join(remaining)}",
               flush=True)
+        diffs = {test: Path(test).with_suffix(".diff").read_bytes() for test in remaining}
         # Relative test paths resolve from the current directory, like the original run.
-        subprocess.run(command + remaining, check=False)
-        remaining = failed_tests(args.dir)
+        passed = rerun(command, remaining)
+        # run-tests.php deletes a .diff before running, so a SKIP or BORK would hide the failure.
+        for test, diff in diffs.items():
+            diff_path = Path(test).with_suffix(".diff")
+            if test not in passed and not diff_path.exists():
+                diff_path.write_bytes(diff)
+        remaining = [test for test in remaining if test not in passed]
+        for test in passed:
+            Path(test).with_suffix(".diff").unlink(missing_ok=True)
         if not remaining:
             break
 
