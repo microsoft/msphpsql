@@ -1184,7 +1184,7 @@ bool pdo_sqlsrv_dbh_set_attr(_Inout_ pdo_dbh_t *dbh, _In_ zend_long attr, _Inout
                 }
                 catch( core::CoreException& ) {
                     driver_dbh->set_encoding( previous );
-                    throw;
+                    throw pdo::PDOException();
                 }
             }
             break;
