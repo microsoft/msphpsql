@@ -36,7 +36,7 @@ After ODBC installation, Colima and SQL Server startup run alongside PHP compila
 
 ### Functional test retries
 
-On Linux, Windows and macOS, each functional suite reruns only the tests that left `.diff` files, up to two more times, using `test/tools/retry_failed_tests.py`. A test that passes on a rerun is reported as passed with a "Flaky test passed on retry" warning; tests that still fail keep failing the job. Retries are skipped when more than 25 tests fail, since that indicates a real break rather than flakiness. Reruns on Windows do not collect code coverage.
+On Linux, Windows and macOS, each functional suite reruns only the tests that left `.diff` files, up to two more times, using `test/tools/retry_failed_tests.py`. A test counts as fixed only when a rerun reports `PASS` (or `run-tests.php`'s own "passed on retry attempt" warning); it is then reported as passed with a "Flaky test passed on retry" warning. Any other outcome, including SKIP, restores the original `.diff`, so the test still fails the job. Retries are skipped when more than 25 tests fail, since that indicates a real break rather than flakiness, and stop after a total of 15 minutes so results are still published. Reruns on Windows do not collect code coverage.
 
 ### Fabric Warehouse warning regression coverage
 

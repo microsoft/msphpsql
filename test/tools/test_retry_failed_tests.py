@@ -5,17 +5,23 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import retry_failed_tests  # noqa: E402
 
+OUTPUT_PY = Path(__file__).resolve().parents[1] / "functional" / "output.py"
+
 # Fake runner: like run-tests.php, deletes each .diff before running and reports PASS, SKIP or FAIL.
-# A test's .phpt content is the run number it passes on, or "skip" to always report SKIP.
+# A test's .phpt content is the run number it passes on, "skip" to always report SKIP, "warn" to
+# report run-tests.php's built-in retry pass, or "hang" to block until it is stopped.
 FAKE_RUN_TESTS = r"""
-import pathlib, sys
+import pathlib, sys, time
 pathlib.Path("calls.txt").open("a").write(" ".join(sys.argv[1:]) + "\n")
 for test in sys.argv[1:]:
     phpt = pathlib.Path(test)
@@ -26,6 +32,12 @@ for test in sys.argv[1:]:
     if content == "skip":
         print(f"SKIP Fake test [{test}] reason: environment")
         continue
+    if content == "warn":
+        print(f"WARN Fake test [{test}]  (warn: Test passed on retry attempt)")
+        continue
+    if content == "hang":
+        sys.stdout.flush()
+        time.sleep(60)
     runs = int(content or 0) - 1
     phpt.write_text(str(runs))
     if runs <= 0:
@@ -71,7 +83,7 @@ class RetryFailedTestsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 2)
         self.assertEqual(remaining, ["broken"])
-        self.assertIn("Still failing after 2 retries: broken.phpt", output)
+        self.assertIn("Still failing after retries: broken.phpt", output)
         self.assertNotIn("passed on retry: broken", output)
 
     def test_skip_on_retry_keeps_original_failure(self):
@@ -81,6 +93,32 @@ class RetryFailedTestsTests(unittest.TestCase):
         self.assertEqual(remaining, ["skips"])
         self.assertNotIn("passed on retry: skips", output)
         self.assertIn("Flaky test passed on retry: flaky.phpt", output)
+
+    def test_builtin_retry_warning_counts_as_pass(self):
+        code, output, calls, remaining = self.run_retry({"flaky": "warn"})
+        self.assertEqual((code, len(calls), remaining), (0, 1, []))
+        self.assertIn("Flaky test passed on retry: flaky.phpt", output)
+
+    def test_time_budget_stops_retries_and_keeps_failure(self):
+        started = time.monotonic()
+        code, output, calls, remaining = self.run_retry({"hangs": "hang"}, time_budget=2)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((code, len(calls), remaining), (0, 1, ["hangs"]))
+        self.assertIn("Stopped retries after the 2-second time budget", output)
+        self.assertNotIn("passed on retry", output)
+
+    def test_output_resolves_bare_names_within_the_log_suite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copy(OUTPUT_PY, root / "output.py")
+            for suite in ("sqlsrv", "pdo_sqlsrv"):
+                (root / suite).mkdir()
+                (root / f"{suite}.log").write_text("FAIL Shared test [test_shared.phpt] \n", encoding="utf-8")
+            # Only the pdo_sqlsrv copy still fails after retries.
+            (root / "pdo_sqlsrv" / "test_shared.diff").write_text("diff", encoding="utf-8")
+            subprocess.run([sys.executable, "output.py", "--LOGFILENAME"], cwd=root, check=True, capture_output=True)
+            self.assertIn('failures="0"', (root / "sqlsrv.xml").read_text(encoding="utf-8"))
+            self.assertIn('failures="1"', (root / "pdo_sqlsrv.xml").read_text(encoding="utf-8"))
 
     def test_no_retry_without_failures_or_with_too_many(self):
         code, output, calls, _ = self.run_retry({})
