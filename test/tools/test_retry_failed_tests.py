@@ -19,7 +19,8 @@ OUTPUT_PY = Path(__file__).resolve().parents[1] / "functional" / "output.py"
 
 # Fake runner: like run-tests.php, deletes each .diff before running and reports PASS, SKIP or FAIL.
 # A test's .phpt content is the run number it passes on, "skip" to always report SKIP, "warn" to
-# report run-tests.php's built-in retry pass, or "hang" to block until it is stopped.
+# report run-tests.php's built-in retry pass, "hang" to block until it is stopped, or "orphan" to
+# exit while a child process keeps stdout open.
 FAKE_RUN_TESTS = r"""
 import pathlib, sys, time
 pathlib.Path("calls.txt").open("a").write(" ".join(sys.argv[1:]) + "\n")
@@ -38,6 +39,11 @@ for test in sys.argv[1:]:
     if content == "hang":
         sys.stdout.flush()
         time.sleep(60)
+    if content == "orphan":
+        import subprocess
+        sys.stdout.flush()
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        sys.exit(0)
     runs = int(content or 0) - 1
     phpt.write_text(str(runs))
     if runs <= 0:
@@ -49,7 +55,7 @@ for test in sys.argv[1:]:
 
 
 class RetryFailedTestsTests(unittest.TestCase):
-    def run_retry(self, passes_on, **options):
+    def run_retry(self, passes_on, log_text=None, **options):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fake_run_tests.py").write_text(FAKE_RUN_TESTS, encoding="utf-8")
@@ -58,6 +64,9 @@ class RetryFailedTestsTests(unittest.TestCase):
                 (root / f"{name}.diff").write_text("diff")
             (root / "ok.phpt").write_text("0")
             args = [f"--{key.replace('_', '-')}={value}" for key, value in options.items()]
+            if log_text is not None:
+                (root / "first.log").write_text(log_text, encoding="utf-8")
+                args.append("--log=first.log")
             output = io.StringIO()
             cwd = os.getcwd()
             os.chdir(root)
@@ -106,6 +115,24 @@ class RetryFailedTestsTests(unittest.TestCase):
         self.assertEqual((code, len(calls), remaining), (0, 1, ["hangs"]))
         self.assertIn("Stopped retries after the 2-second time budget", output)
         self.assertNotIn("passed on retry", output)
+
+    def test_incomplete_first_run_fails_before_retrying(self):
+        summary = "FAIL Fake [flaky.phpt]\nNumber of tests :   10      9\nTime taken      : 5 seconds\n"
+        for log in ("FAIL Fake [flaky.phpt]\n", "Number of tests :    0      0\nTime taken      : 1 seconds\n"):
+            with self.subTest(log=log):
+                code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=log)
+                self.assertEqual((code, calls, remaining), (1, [], ["flaky"]))
+                self.assertIn("first test run did not finish", output)
+        code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=summary)
+        self.assertEqual((code, len(calls), remaining), (0, 1, []))
+
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX-only")
+    def test_time_budget_stops_children_that_outlive_the_runner(self):
+        started = time.monotonic()
+        code, output, calls, remaining = self.run_retry({"orphan": "orphan"}, time_budget=2)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((code, len(calls), remaining), (0, 1, ["orphan"]))
+        self.assertIn("Stopped retries after the 2-second time budget", output)
 
     def test_output_resolves_bare_names_within_the_log_suite(self):
         with tempfile.TemporaryDirectory() as directory:

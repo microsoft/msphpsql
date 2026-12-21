@@ -7,9 +7,9 @@ Usage: retry_failed_tests.py [--attempts N] [--max-failures N] [--time-budget SE
 run-tests.php removes a test's .diff file before running it, and test/functional/output.py
 reports a FAIL line whose .diff is gone as passed. A test only counts as fixed when the rerun
 prints PASS for it (or run-tests.php's own "passed on retry attempt" warning); otherwise its
-original .diff is restored. Retries stop when the time budget runs out. This script always
-exits 0 when it runs successfully; the remaining .diff files and published results decide
-the outcome.
+original .diff is restored. Retries stop when the time budget runs out. With --log, the script
+exits 1 before retrying if the first run's log lacks a complete summary. Otherwise it exits 0;
+the remaining .diff files and published results decide the outcome.
 """
 
 import argparse
@@ -41,15 +41,27 @@ def normalize(test):
 
 def stop(process):
     """Stop run-tests.php and the PHP processes it started."""
-    if process.poll() is not None:
-        return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+        if process.poll() is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
+        return
+    # Signal the group even if run-tests.php already exited: a child can still hold stdout open.
+    # The group ID cannot be reused while any member is alive.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def completed_test_count(log):
+    """Return the test count from a complete run-tests.php summary in the log, or None."""
+    data = Path(log).read_bytes()
+    if data.startswith(b"\xff\xfe"):
+        text = data.decode("utf-16-le", errors="replace")
     else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        text = data.decode("utf-8-sig", errors="replace")
+    counts = re.findall(r"^Number of tests\s*:\s*(\d+)", text, re.M)
+    return int(counts[-1]) if counts and "Time taken" in text else None
 
 
 def rerun(command, tests, timeout):
@@ -88,11 +100,20 @@ def main(argv=None):
     parser.add_argument("--time-budget", type=float, default=900,
                         help="total seconds for all retries; unfinished tests keep their original failure")
     parser.add_argument("--dir", default=".", help="directory containing the .phpt and .diff files")
+    parser.add_argument("--log", help="first-run log; fail before retrying unless it has a complete summary")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="run-tests.php command, after --")
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("a run-tests.php command is required after --")
+
+    if args.log:
+        # A crashed first run can leave a partial log; retrying would hide the tests it never ran.
+        count = completed_test_count(args.log) if Path(args.log).is_file() else None
+        if not count:
+            print(f"##[error]{args.log} has no complete run-tests.php summary with a nonzero test count; "
+                  "the first test run did not finish.")
+            return 1
 
     initial = failed_tests(args.dir)
     if not initial:

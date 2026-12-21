@@ -65,8 +65,16 @@ colima() {
         echo "colima version 0.10.3"
         return 0
     fi
+    if [[ "$1" == delete ]]; then
+        echo "COLIMA_DELETE"
+        return 0
+    fi
     echo "COLIMA_LOG"
     [[ "$SCENARIO" != colima_failure ]] || return 7
+    if [[ "$SCENARIO" == colima_flaky && ! -f "$TEST_ROOT/colima-failed-once" ]]; then
+        touch "$TEST_ROOT/colima-failed-once"
+        return 7
+    fi
     for ((i=0; i<100; i++)); do
         [[ ! -f "$TEST_ROOT/build-started" ]] || return 0
         command sleep 0.05
@@ -242,13 +250,14 @@ class MacOSCISetupTests(unittest.TestCase):
                 self.assertNotIn("STEP_VERIFIED", result.stdout)
 
     def test_sql_setup_overlaps_build_and_retries_until_ready(self):
-        for scenario, count in (("success", 1), ("delayed_ready", 3)):
+        for scenario, count in (("success", 1), ("delayed_ready", 3), ("colima_flaky", 1)):
             with self.subTest(scenario=scenario):
                 result, probes = self.run_build(scenario)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(probes, count)
                 self.assertIn("STEP_VERIFIED", result.stdout)
                 self.assertIn("SQL_READY", result.stdout)
+                self.assertEqual(result.stdout.count("COLIMA_DELETE"), 1 if scenario == "colima_flaky" else 0)
 
     def test_setup_failures_cannot_be_hidden_by_successful_build(self):
         for scenario in ("colima_failure", "docker_failure", "container_failure", "readiness_timeout"):
@@ -263,6 +272,9 @@ class MacOSCISetupTests(unittest.TestCase):
                     self.assertIn("CONTAINER_DIAGNOSTICS", result.stdout)
                 else:
                     self.assertEqual(probes, 0)
+                if scenario == "colima_failure":
+                    self.assertEqual(result.stdout.count("COLIMA_LOG"), 3)
+                    self.assertIn("Colima did not start after 3 attempts", result.stdout)
 
     def test_build_failures_still_join_setup_and_print_its_log(self):
         for scenario in ("buildconf_failure", "configure_failure", "make_failure"):
