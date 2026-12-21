@@ -136,6 +136,11 @@ try {
         ['SendStreamParamsAtExec' => false]);
     finishSending($stmt);
     var_dump($total === 25);
+    // A delivered output must not be written again when the statement is drained afterwards.
+    $total = 99;
+    while (sqlsrv_next_result($stmt)) {
+    }
+    var_dump($total === 99);
     sqlsrv_free_stmt($stmt);
 } finally {
     if (isset($stmt) && is_resource($stmt)) {
@@ -151,6 +156,7 @@ try {
 }
 ?>
 --EXPECT--
+bool(true)
 bool(true)
 bool(true)
 bool(true)

@@ -1549,11 +1549,13 @@ struct sqlsrv_param_inout : public sqlsrv_param
     sqlsrv_stmt*    stmt;           // NULL by default - points to the statement object mainly for error processing
     zval           output_reference;
     bool           output_finalized; // The PHP value already holds the converted output, so raw buffers must not overwrite it
+    std::vector<unsigned char> delivered_bytes; // Native buffer as it was when the output was last delivered
+    SQLLEN         delivered_indicator;
 
     sqlsrv_param_inout(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type,
                        _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, SQLSRV_PHPTYPE php_out_type) :
         sqlsrv_param(param_num, dir, enc, sql_type, col_size, dec_digits),
-        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false)
+        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false), delivered_indicator(0)
     {
         ZVAL_UNDEF(&output_reference);
     }
@@ -1561,6 +1563,9 @@ struct sqlsrv_param_inout : public sqlsrv_param
     virtual ~sqlsrv_param_inout() { release_data(); }
     virtual void release_data();
     void preserve_output_buffer();
+    // True when the native output is the same as what was already delivered, so it must not be written again
+    bool output_unchanged_since_delivery() const;
+    void record_delivered_output();
 
     virtual bool prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z);
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);

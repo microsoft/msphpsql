@@ -3202,6 +3202,20 @@ void sqlsrv_param_inout::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_
 }
 #pragma warning(pop)
 
+void sqlsrv_param_inout::record_delivered_output()
+{
+    if (binding != nullptr) {
+        delivered_bytes = binding->bytes;
+        delivered_indicator = binding->indicator;
+    }
+}
+
+bool sqlsrv_param_inout::output_unchanged_since_delivery() const
+{
+    return output_finalized && binding != nullptr && delivered_indicator == binding->indicator
+        && delivered_bytes == binding->bytes;
+}
+
 void sqlsrv_param_inout::preserve_output_buffer()
 {
     if (param_ptr_z == nullptr || binding == nullptr || output_finalized) {
@@ -4249,8 +4263,12 @@ void sqlsrv_params_container::finalize_output_parameters()
     for (it = output_params.begin(); it != output_params.end(); ++it) {
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
         if (ptr) {
+            if (ptr->output_unchanged_since_delivery()) {
+                continue;
+            }
             ptr->finalize_output_value();
             ptr->output_finalized = true;
+            ptr->record_delivered_output();
         }
     }
 }

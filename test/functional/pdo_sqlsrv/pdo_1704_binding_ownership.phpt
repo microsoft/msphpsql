@@ -113,17 +113,17 @@ try {
     // A later parameter failing while binding must not poison the statement for a corrected retry.
     $stmt = $conn->prepare('SELECT ?, CAST(? AS varchar(10))');
     $earlier = 5;
-    $later = 'abc';
+    $later = new stdClass;
     $stmt->bindParam(1, $earlier, PDO::PARAM_INT);
-    // An output LOB is rejected inside the EXEC_PRE hook after parameter 1 was bound.
-    $stmt->bindParam(2, $later, PDO::PARAM_LOB, 16);
+    // An object value is rejected inside the EXEC_PRE hook after parameter 1 was bound.
+    $stmt->bindParam(2, $later, PDO::PARAM_INT);
     try {
         $stmt->execute();
         var_dump(false);
     } catch (PDOException $e) {
-        var_dump(strpos($e->getMessage(), 'invalid PHP type') !== false);
+        var_dump(strpos($e->getMessage(), 'invalid type for parameter 2') !== false);
     }
-    $stmt->bindParam(2, $later, PDO::PARAM_STR);
+    $later = 'abc';
     $stmt->execute();
     var_dump($stmt->fetch(PDO::FETCH_NUM) === ['5', 'abc']);
     $stmt->closeCursor();
@@ -132,15 +132,19 @@ try {
     // Delivered outputs must not stay referenced by the statement once all results are consumed.
     $stmt = $conn->prepare('SELECT ?');
     $delivered = 'value';
-    $replacement = 'other';
     $stmt->bindParam(1, $delivered, PDO::PARAM_STR | PDO::PARAM_INPUT_OUTPUT, 16);
+    $refs = function () use (&$delivered) {
+        ob_start();
+        debug_zval_dump([&$delivered]);
+        preg_match('/reference refcount\((\d+)\)/', ob_get_clean(), $m);
+        return (int)$m[1];
+    };
+    $bound = $refs();
     $stmt->execute();
+    $retained = $refs();
     $stmt->closeCursor();
-    $before = $releasedOutputs;
-    $delivered = new PendingOutput();
-    unset($delivered);
-    $stmt->bindParam(1, $replacement, PDO::PARAM_STR);
-    var_dump($releasedOutputs === $before + 1);
+    // The original binding is still registered; the driver must have dropped its own reference.
+    var_dump($retained > $bound && $refs() === $bound);
 } finally {
     unset($stmt);
     dropProc($conn, $proc);
