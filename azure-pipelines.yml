@@ -192,9 +192,14 @@ jobs:
           brew install --formula "$formula"
         fi
       done
+      # Homebrew drops ignored dependencies from the build PATH, so register with unixODBC afterwards.
+      HOMEBREW_ACCEPT_EULA=Y brew install --ignore-dependencies --without-registration \
+        microsoft/mssql-release/msodbcsql18
       HOMEBREW_ACCEPT_EULA=Y brew install --ignore-dependencies \
-        microsoft/mssql-release/msodbcsql18 \
         microsoft/mssql-release/mssql-tools18
+      odbcinst -u -d -n "ODBC Driver 18 for SQL Server" || true
+      odbcinst -i -d -f "$(brew --prefix msodbcsql18)/odbcinst.ini"
+      odbcinst -q -d -n "ODBC Driver 18 for SQL Server"
       
       # Verify installation
       if driver_files=$(brew list --verbose msodbcsql18) && [[ -n "$driver_files" ]]; then
