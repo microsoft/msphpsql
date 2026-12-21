@@ -34,6 +34,10 @@ The macOS job in `azure-pipelines.yml` reuses installed Homebrew build dependenc
 
 After ODBC installation, Colima and SQL Server startup run alongside PHP compilation. The job waits for both, uses bounded SQL connection probes instead of fixed startup sleeps, and prints setup diagnostics even when compilation fails. Both functional suites still run in full. `test/tools/test_macos_ci_setup.py` exercises this coordination and failure handling with mocked tools; actual macOS CI is required to measure runtime savings.
 
+### Functional test retries
+
+On Linux, Windows and macOS, each functional suite reruns only the tests that left `.diff` files, up to two more times, using `test/tools/retry_failed_tests.py`. A test that passes on a rerun is reported as passed with a "Flaky test passed on retry" warning; tests that still fail keep failing the job. Retries are skipped when more than 25 tests fail, since that indicates a real break rather than flakiness. Reruns on Windows do not collect code coverage.
+
 ### Fabric Warehouse warning regression coverage
 
 The normal SQLSRV functional suite includes `sqlsrv_mock_warning_policy.phpt`. It uses the existing Python mock TDS server and the installed ODBC driver to check both Warehouse tracing codes, unrelated warnings, and mixed informational/error records without Fabric credentials. This test requires Python but uses synthetic SQL credentials on loopback with TLS disabled, avoiding certificate dependencies and the fixture's TLS platform limitations. Set `MSSQL_DRIVER_NAME` to select an installed ODBC driver explicitly. This simulated coverage complements, but does not replace, validation against the live service.

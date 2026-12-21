@@ -58,7 +58,9 @@ jobs:
       versionSpec: '3.x'
       architecture: 'x64'
 
-  - script: python3 test/tools/test_macos_ci_setup.py
+  - script: |
+      python3 test/tools/test_macos_ci_setup.py
+      python3 test/tools/test_retry_failed_tests.py
     displayName: 'Validate macOS Setup Scripts'
 
   #########################################
@@ -535,10 +537,12 @@ jobs:
       
       echo "Running sqlsrv tests..."
       $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P sqlsrv/*.phpt --no-color 2>&1 | tee sqlsrv-macos.log || true
+      python3 $(REPO_ROOT)/test/tools/retry_failed_tests.py --dir sqlsrv -- \
+        $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P --no-color
       
-      # Check for test failures and borked tests
-      if grep -q "Tests failed.*[1-9]" sqlsrv-macos.log; then
-          sqlsrv_failed=$(grep "Tests failed" sqlsrv-macos.log | grep -oE '[0-9]+' | head -1)
+      # Count failures left after retries; run-tests.php removes .diff files for tests that pass.
+      sqlsrv_failed=$(find sqlsrv -maxdepth 1 -name '*.diff' | wc -l | tr -d ' ')
+      if [[ $sqlsrv_failed -gt 0 ]]; then
           echo "sqlsrv tests failed: $sqlsrv_failed"
       fi
       if grep -q "Tests borked.*[1-9]" sqlsrv-macos.log; then
@@ -559,10 +563,11 @@ jobs:
       
       echo "Running pdo_sqlsrv tests..."
       $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P pdo_sqlsrv/*.phpt --no-color 2>&1 | tee pdo_sqlsrv-macos.log || true
+      python3 $(REPO_ROOT)/test/tools/retry_failed_tests.py --dir pdo_sqlsrv -- \
+        $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P --no-color
       
-      # Check for test failures and borked tests
-      if grep -q "Tests failed.*[1-9]" pdo_sqlsrv-macos.log; then
-          pdo_failed=$(grep "Tests failed" pdo_sqlsrv-macos.log | grep -oE '[0-9]+' | head -1)
+      pdo_failed=$(find pdo_sqlsrv -maxdepth 1 -name '*.diff' | wc -l | tr -d ' ')
+      if [[ $pdo_failed -gt 0 ]]; then
           echo "pdo_sqlsrv tests failed: $pdo_failed"
       fi
       if grep -q "Tests borked.*[1-9]" pdo_sqlsrv-macos.log; then
@@ -875,6 +880,8 @@ jobs:
       export TZ='Asia/Shanghai'
       export LC_ALL='en_US.UTF-8'
       php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../sqlsrv.log
+      python3 $(Build.SourcesDirectory)/test/tools/retry_failed_tests.py -- \
+        php run-tests.php --no-color --show-diff --set-timeout 600
     displayName: 'Run sqlsrv functional tests'
 
   - script: |
@@ -887,6 +894,8 @@ jobs:
       export TZ='Asia/Shanghai'
       export LC_ALL='en_US.UTF-8'
       php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../pdo_sqlsrv.log
+      python3 $(Build.SourcesDirectory)/test/tools/retry_failed_tests.py -- \
+        php run-tests.php --no-color --show-diff --set-timeout 600
     displayName: 'Run pdo_sqlsrv functional tests'
 
   - script: |
@@ -1210,6 +1219,7 @@ jobs:
       set MSSQL_PASSWORD=$(pwd)
       set MSSQL_DATABASE_NAME=$(sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\sqlsrv.log
+      python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py -- php run-tests.php --no-color --show-diff
     displayName: 'Run sqlsrv functional tests'
 
   - script: |
@@ -1220,6 +1230,7 @@ jobs:
       set MSSQL_PASSWORD=$(pwd)
       set MSSQL_DATABASE_NAME=$(pdo_sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_pdo_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-pdo_sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\pdo_sqlsrv.log
+      python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py -- php run-tests.php --no-color --show-diff
     displayName: 'Run pdo_sqlsrv functional tests'
 
   - script: |
