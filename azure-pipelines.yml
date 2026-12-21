@@ -30,7 +30,7 @@ jobs:
 - job: macOS
   pool:
     vmImage: 'macos-latest'
-  # Homebrew no longer provides Intel bottles; source-built setup can take over 80 minutes.
+  # Homebrew lacks some Intel bottles; a cold re2c cache still compiles it from source.
   # Allow PHP compilation and both complete functional suites to run after provisioning.
   timeoutInMinutes: 150
   variables:
@@ -41,6 +41,13 @@ jobs:
     HOMEBREW_NO_AUTO_UPDATE: '1'
     HOMEBREW_NO_INSTALL_UPGRADE: '1'
     DOCKER_CONTEXT: 'colima'
+    # Official Intel release binaries avoid compiling Go, Docker and Lima through Homebrew.
+    dockerVersion: '29.10.2'
+    dockerSha256: '9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d'
+    limaVersion: '2.3.1'
+    limaSha256: '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf'
+    colimaVersion: '0.10.3'
+    colimaSha256: '3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b'
   steps:
   - checkout: self
     clean: true
@@ -57,6 +64,13 @@ jobs:
   #########################################
   # Install Prerequisites (Homebrew)
   #########################################
+  # Homebrew has no Intel re2c bottle; reuse the binary compiled by an earlier run.
+  - task: Cache@2
+    inputs:
+      key: 'macos-re2c | v1 | "$(Agent.OS)" | "$(Agent.OSArchitecture)"'
+      path: $(Pipeline.Workspace)/re2c
+    displayName: 'Restore re2c Cache'
+
   - script: |
       set -e
       echo "Installing prerequisites via Homebrew..."
@@ -80,9 +94,9 @@ jobs:
       fi
       
       # Reuse hosted tools; serialize Homebrew writes before starting parallel work.
-      # This minimal PHP build does not enable intl, so ICU is not needed.
+      # This minimal PHP build enables neither intl nor iconv, so ICU and libiconv are not needed.
       missing=()
-      for formula in autoconf automake libtool pkgconf libiconv bison re2c; do
+      for formula in autoconf automake libtool pkgconf bison; do
         if installed="$(brew list --formula --versions "$formula")" && [[ -n "$installed" ]]; then
           echo "Reusing $installed"
         else
@@ -90,25 +104,67 @@ jobs:
         fi
       done
 
-      if version="$(docker --version 2>/dev/null)"; then
-        echo "Reusing $version"
+      cache_re2c=
+      if version="$("$RE2C_CACHE_DIR/bin/re2c" --version 2>/dev/null)"; then
+        echo "Reusing cached $version"
+        echo "##vso[task.prependpath]$RE2C_CACHE_DIR/bin"
+      elif installed="$(brew list --formula --versions re2c)" && [[ -n "$installed" ]]; then
+        echo "Reusing $installed"
       else
-        missing+=(docker)
-      fi
-      if version="$(colima version 2>/dev/null)"; then
-        echo "Reusing $version"
-      else
-        missing+=(colima)
+        missing+=(re2c)
+        cache_re2c=1
       fi
       if [[ ${#missing[@]} -gt 0 ]]; then
         brew install --formula "${missing[@]}"
       fi
+      if [[ -n "$cache_re2c" ]]; then
+        mkdir -p "$RE2C_CACHE_DIR/bin"
+        cp "$brew_prefix/opt/re2c/bin/re2c" "$RE2C_CACHE_DIR/bin/re2c"
+      fi
+
+      fetch() {
+        curl -fsSL --retry 3 -o "$3" "$1"
+        echo "$2  $3" | shasum -a 256 -c -
+      }
+      download_dir="$(mktemp -d)"
+      mkdir -p "$CI_TOOLS_DIR/bin"
+      if version="$(docker --version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://download.docker.com/mac/static/stable/x86_64/docker-$(dockerVersion).tgz" \
+          "$(dockerSha256)" "$download_dir/docker.tgz"
+        tar -xzf "$download_dir/docker.tgz" -C "$download_dir"
+        install -m 0755 "$download_dir/docker/docker" "$CI_TOOLS_DIR/bin/docker"
+      fi
+      if version="$(limactl --version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://github.com/lima-vm/lima/releases/download/v$(limaVersion)/lima-$(limaVersion)-Darwin-x86_64.tar.gz" \
+          "$(limaSha256)" "$download_dir/lima.tar.gz"
+        tar -xzf "$download_dir/lima.tar.gz" -C "$CI_TOOLS_DIR"
+      fi
+      if version="$(colima version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://github.com/abiosoft/colima/releases/download/v$(colimaVersion)/colima-Darwin-x86_64" \
+          "$(colimaSha256)" "$download_dir/colima"
+        install -m 0755 "$download_dir/colima" "$CI_TOOLS_DIR/bin/colima"
+      fi
+      rm -rf "$download_dir"
+      export PATH="$CI_TOOLS_DIR/bin:$PATH"
+      echo "##vso[task.prependpath]$CI_TOOLS_DIR/bin"
+      docker --version
+      limactl --version
+      colima version
       
       echo "Setting up environment..."
       echo "##vso[task.prependpath]$brew_prefix/opt/bison/bin"
       
       echo "Prerequisites installed successfully!"
     displayName: 'Install Prerequisites'
+    env:
+      RE2C_CACHE_DIR: $(Pipeline.Workspace)/re2c
+      CI_TOOLS_DIR: $(Agent.TempDirectory)/macos-tools
 
   - powershell: |
       $guid = [guid]::NewGuid().ToString()
@@ -127,20 +183,18 @@ jobs:
         brew trust --tap microsoft/mssql-release
       fi
       brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
-      # Check certificate bootstrap before spending time compiling dependent formulae.
-      if ! brew install --verbose ca-certificates; then
-        echo "##[warning]Certificate installation failed; running its post-install step once with noninteractive diagnostics."
-        HOMEBREW_DISABLE_DEBREW=1 brew postinstall --debug --verbose ca-certificates
-      fi
-      if ! HOMEBREW_ACCEPT_EULA=Y brew install --verbose \
+      # The tap's openssl dependency resolves to OpenSSL 4, which ODBC 18 does not support and
+      # Intel Homebrew compiles from source. Install the driver against OpenSSL 3 instead.
+      for formula in unixodbc openssl@3; do
+        if installed="$(brew list --formula --versions "$formula")" && [[ -n "$installed" ]]; then
+          echo "Reusing $installed"
+        else
+          brew install --formula "$formula"
+        fi
+      done
+      HOMEBREW_ACCEPT_EULA=Y brew install --ignore-dependencies \
         microsoft/mssql-release/msodbcsql18 \
-        microsoft/mssql-release/mssql-tools18; then
-        echo "##[warning]ODBC installation failed; retrying the reported OpenSSL post-install step once."
-        HOMEBREW_DISABLE_DEBREW=1 brew postinstall --debug --verbose openssl@4
-        HOMEBREW_ACCEPT_EULA=Y brew install --verbose \
-          microsoft/mssql-release/msodbcsql18 \
-          microsoft/mssql-release/mssql-tools18
-      fi
+        microsoft/mssql-release/mssql-tools18
       
       # Verify installation
       if driver_files=$(brew list --verbose msodbcsql18) && [[ -n "$driver_files" ]]; then
@@ -159,7 +213,6 @@ jobs:
       
       # ODBC 18 loads opt/openssl, but Homebrew's alias now resolves to unsupported OpenSSL 4.
       # Keep the compatibility alias on this disposable runner for sqlcmd and PHP child processes.
-      brew install openssl@3
       openssl_prefix="$(brew --prefix openssl@3)"
       test -r "$openssl_prefix/lib/libssl.3.dylib"
       test -r "$openssl_prefix/lib/libcrypto.3.dylib"
