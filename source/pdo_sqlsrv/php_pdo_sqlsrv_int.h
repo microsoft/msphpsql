@@ -237,9 +237,9 @@ int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
 
 // Rewrites named markers to positional ones as pdo_parse_params does with pdo_sqlsrv_sql_scanner.
 // names receives each named marker, with its colon, in query order; rewritten is set only if there are any.
-// Returns false if named and positional markers are mixed.
+// offsets receives the byte offset of every marker in query order. Returns false if named and positional markers are mixed.
 bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
-                                       _Inout_ std::vector<std::string>& names );
+                                       _Inout_ std::vector<std::string>& names, _Inout_ std::vector<size_t>& offsets );
 
 struct pdo_sqlsrv_dbh;
 struct pdo_sqlsrv_stmt;

@@ -1624,7 +1624,8 @@ namespace {
 
 // Rebuilds the emulated-prepare placeholder table with the current query encoding, keeping the position
 // of the marker being quoted, so that the quoter matches each value with the marker PDO substitutes.
-void refresh_placeholders( _Inout_ pdo_stmt_t* stmt, _Inout_ pdo_sqlsrv_stmt* driver_stmt, _In_ bool system_encoding )
+// Returns false, with the error reported on the statement, if the query cannot be parsed with that encoding.
+bool refresh_placeholders( _Inout_ pdo_stmt_t* stmt, _Inout_ pdo_sqlsrv_stmt* driver_stmt, _In_ bool system_encoding )
 {
     HashTable* old_ht = driver_stmt->placeholders;
     HashPosition current = zend_hash_get_current_pos( old_ht );
@@ -1656,8 +1657,9 @@ void refresh_placeholders( _Inout_ pdo_stmt_t* stmt, _Inout_ pdo_sqlsrv_stmt* dr
         driver_stmt->placeholders_system_encoding = system_encoding;
     }
     catch ( ... ) {
-        // keep the existing table rather than fail the substitution in progress
+        return false;
     }
+    return true;
 }
 
 }
@@ -1704,8 +1706,16 @@ zend_string* pdo_sqlsrv_dbh_quote(_Inout_ pdo_dbh_t* dbh, _In_ const zend_string
 
         // PDO located the markers with the current query encoding, which may have changed since prepare
         bool system_encoding = pdo_sqlsrv_query_uses_system_encoding(driver_stmt);
-        if (driver_stmt->placeholders != NULL && system_encoding != driver_stmt->placeholders_system_encoding) {
-            refresh_placeholders(stmt, driver_stmt, system_encoding);
+        if (driver_stmt->placeholders != NULL && system_encoding != driver_stmt->placeholders_system_encoding &&
+            !refresh_placeholders(stmt, driver_stmt, system_encoding)) {
+            // stop the substitution; PDO copies the connection's error code to the statement and returns
+            // without reporting the error, which the statement handler has already raised in exception mode
+            strcpy_s(dbh->error_code, sizeof(dbh->error_code), stmt->error_code);
+            if (dbh->error_mode == PDO_ERRMODE_WARNING && driver_stmt->last_error()) {
+                php_error_docref(NULL, E_WARNING, "SQLSTATE[%s]: %s", reinterpret_cast<const char*>(driver_stmt->last_error()->sqlstate),
+                                 reinterpret_cast<const char*>(driver_stmt->last_error()->native_message));
+            }
+            return NULL;
         }
 
         encoding = driver_stmt->encoding();

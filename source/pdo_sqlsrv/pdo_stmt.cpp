@@ -553,10 +553,23 @@ bool plan_direct_query_remap( _In_ pdo_stmt_t* stmt, _Inout_ sqlsrv_context& ctx
     }
 
     std::vector<std::string>& names = remap.names;
-    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, remap.system_encoding, remap.rewritten, names ),
+    std::vector<size_t> offsets;
+    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, remap.system_encoding, remap.rewritten, names, offsets ),
                         ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
         throw core::CoreException();
     }
+
+    // bindings and declarations made by number stay at their position, so the marker there must not change
+    std::vector<size_t> old_offsets;
+    {
+        std::string old_rewritten;
+        std::vector<std::string> old_names;
+        pdo_sqlsrv_rewrite_named_markers( stmt->query_string, driver_stmt->direct_query_system_encoding, old_rewritten, old_names, old_offsets );
+    }
+    auto same_marker = [&offsets, &old_offsets]( zend_long position ) {
+        size_t index = static_cast<size_t>( position );
+        return position < 0 || index >= old_offsets.size() || ( index < offsets.size() && offsets[index] == old_offsets[index] );
+    };
 
     // every bound name must still be a marker
     if ( stmt->bound_params != NULL ) {
@@ -564,6 +577,9 @@ bool plan_direct_query_remap( _In_ pdo_stmt_t* stmt, _Inout_ sqlsrv_context& ctx
         ZEND_HASH_FOREACH_VAL( stmt->bound_params, entry ) {
             pdo_bound_param_data* param = static_cast<pdo_bound_param_data*>( Z_PTR_P( entry ));
             if ( param->name == NULL ) {
+                CHECK_CUSTOM_ERROR( !same_marker( param->paramno ), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                    throw core::CoreException();
+                }
                 continue;
             }
             auto found = std::find_if( names.begin(), names.end(), [param]( const std::string& name ) {
@@ -577,8 +593,13 @@ bool plan_direct_query_remap( _In_ pdo_stmt_t* stmt, _Inout_ sqlsrv_context& ctx
     }
 
     // parameter metadata is keyed by the position of the marker it was declared for; positional queries have no
-    // name map and their positions are unchanged, while named declarations move with their names
+    // name map and their declarations must keep their marker, while named declarations move with their names
     if ( stmt->bound_param_map == NULL && names.empty() ) {
+        for ( const auto& item : driver_stmt->parameter_metadata ) {
+            CHECK_CUSTOM_ERROR( !same_marker( item.first ), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                throw core::CoreException();
+            }
+        }
         remap.metadata = driver_stmt->parameter_metadata;
     }
     else for ( const auto& item : driver_stmt->parameter_metadata ) {

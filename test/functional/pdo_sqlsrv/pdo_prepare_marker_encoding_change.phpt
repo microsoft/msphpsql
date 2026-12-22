@@ -5,7 +5,9 @@ Requires Linux and an installed GBK/GB2312, Big5 or CP932 locale. The query uses
 character whose trail byte is '[', which opens a delimited identifier only when the query text is
 read as UTF-8. Switching the statement to SQLSRV_ENCODING_SYSTEM therefore reveals the markers after
 it: an emulated prepare must quote the revealed marker with its own binding, and a direct query must
-rebuild its named marker positions so that the revealed marker can be bound.
+rebuild its named marker positions so that the revealed marker can be bound. A change that would move
+a positional binding or declaration to another marker is rejected, and an emulated execution that can
+no longer locate its markers stops before any SQL is sent.
 --SKIPIF--
 <?php
 require('skipif_unix_ansitests.inc');
@@ -36,7 +38,7 @@ function sentSql($stmt, $char)
     $stmt->debugDumpParams();
     $dump = ob_get_clean();
     if (!preg_match('/^Sent SQL: \[\d+\] (.*?)\r?\nParams:/ms', $dump, $matches)) {
-        return "no substitution:\n$dump";
+        return false;
     }
     return str_replace($char, '<c>', $matches[1]);
 }
@@ -76,6 +78,49 @@ try {
 var_dump($stmt->getAttribute(PDO::SQLSRV_ATTR_ENCODING) === PDO::SQLSRV_ENCODING_SYSTEM);
 $stmt->execute();
 var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// direct query: a change that would move a positional binding or declaration to another marker is rejected
+$positional = "SELECT 1 AS $alias, ? AS b, 2 AS [c], ? AS a";
+$stmt = $conn->prepare($positional, array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->bindValue(1, 'A');
+try {
+    $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+    echo "encoding changed\n";
+} catch (PDOException $e) {
+    echo $e->getMessage() . "\n";
+}
+$stmt = $conn->prepare($positional, array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->setAttribute(PDO::SQLSRV_ATTR_PARAM_METADATA, array(1 => $declaration));
+try {
+    $stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+    echo "encoding changed\n";
+} catch (PDOException $e) {
+    echo $e->getMessage() . "\n";
+}
+
+// direct query: a positional binding whose marker stays in place is kept
+$stmt = $conn->prepare("SELECT ? AS x, 1 AS $alias, ? AS b, 2 AS [c]", array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
+$stmt->bindValue(1, 'X');
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+$stmt->bindValue(2, 'B');
+$stmt->execute();
+var_dump($stmt->fetch(PDO::FETCH_NUM));
+
+// emulated: a revealed marker followed by '=' stops the execution before any SQL is sent
+$stmt = $conn->prepare("SELECT ? AS $alias, 1 AS b WHERE ? = [c]", array(PDO::ATTR_EMULATE_PREPARES => true));
+$stmt->setAttribute(PDO::SQLSRV_ATTR_ENCODING, PDO::SQLSRV_ENCODING_SYSTEM);
+try {
+    $stmt->execute(array('x', 'y'));
+    echo "executed\n";
+} catch (PDOException $e) {
+    echo $e->getMessage() . "\n";
+}
+echo sentSql($stmt, $char) === false ? "no SQL sent\n" : "SQL sent\n";
+$conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+var_dump($stmt->execute(array('x', 'y')));
+echo implode(' ', $stmt->errorInfo()) . "\n";
+echo sentSql($stmt, $char) === false ? "no SQL sent\n" : "SQL sent\n";
+$conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 // a connection encoding change applies before PDO resolves the newly visible name
 $stmt = $conn->prepare("SELECT 1 AS $alias, :b AS b, :a AS a", array(PDO::SQLSRV_ATTR_DIRECT_QUERY => true));
@@ -129,6 +174,23 @@ array(4) {
   [3]=>
   string(1) "A"
 }
+SQLSTATE[IMSSP]: An error occurred substituting the named parameters.
+SQLSTATE[IMSSP]: An error occurred substituting the named parameters.
+array(4) {
+  [0]=>
+  string(1) "X"
+  [1]=>
+  string(1) "1"
+  [2]=>
+  string(1) "B"
+  [3]=>
+  string(1) "2"
+}
+SQLSTATE[IMSSP]: Statement with emulate prepare on does not support output or input_output parameters.
+no SQL sent
+bool(false)
+IMSSP -72 Statement with emulate prepare on does not support output or input_output parameters.
+no SQL sent
 array(3) {
   [0]=>
   string(1) "1"

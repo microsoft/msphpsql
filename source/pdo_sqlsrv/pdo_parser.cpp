@@ -391,7 +391,7 @@ int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s )
 }
 
 bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
-                                       _Inout_ std::vector<std::string>& names )
+                                       _Inout_ std::vector<std::string>& names, _Inout_ std::vector<size_t>& offsets )
 {
     const char* begin = ZSTR_VAL( sql );
     const char* end = begin + ZSTR_LEN( sql );
@@ -403,14 +403,19 @@ bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool sy
 
     rewritten.clear();
     names.clear();
+    offsets.clear();
     while (( token = pdo_sqlsrv_lex_sql_token( cur, end, system_encoding, &next )) != PDO_SQLSRV_SQL_TOKEN_EOI ) {
         // like PDO, a marker directly after an alphanumeric byte is text
         if ( token == PDO_SQLSRV_SQL_TOKEN_BIND && !( cur > begin && isalnum( static_cast<unsigned char>( cur[-1] )))) {
             names.emplace_back( cur, static_cast<size_t>( next - cur ));
+            offsets.push_back( static_cast<size_t>( cur - begin ));
             text += '?';
         }
         else {
-            positional = positional || token == PDO_SQLSRV_SQL_TOKEN_BIND_POS;
+            if ( token == PDO_SQLSRV_SQL_TOKEN_BIND_POS ) {
+                positional = true;
+                offsets.push_back( static_cast<size_t>( cur - begin ));
+            }
             text.append( cur, static_cast<size_t>( next - cur ));
         }
         cur = next;
