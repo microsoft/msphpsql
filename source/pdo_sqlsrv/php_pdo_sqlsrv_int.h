@@ -217,14 +217,68 @@ class conn_string_parser : private string_parser
 // PDO Query Parser
 //*********************************************************************************************************************************
 
+// Token types returned by the T-SQL lexer; the values match PDO's pdo_sql_parser.h.
+enum pdo_sqlsrv_sql_token {
+    PDO_SQLSRV_SQL_TOKEN_TEXT = 1,
+    PDO_SQLSRV_SQL_TOKEN_BIND = 2,
+    PDO_SQLSRV_SQL_TOKEN_BIND_POS = 3,
+    PDO_SQLSRV_SQL_TOKEN_EOI = 6,
+};
+
+// Scans one token of [cur, end) using T-SQL lexical rules and sets *next to the end of the token.
+// system_encoding is true when the query text is in the client code page (SQLSRV_ENCODING_SYSTEM).
+int pdo_sqlsrv_lex_sql_token( _In_ const char* cur, _In_ const char* end, _In_ bool system_encoding, _Out_ const char** next );
+
+// Whether the statement's query text is converted from the client code page.
+bool pdo_sqlsrv_query_uses_system_encoding( _In_ sqlsrv_stmt* stmt );
+
+// PDO scanner hook so that PDO core finds placeholders exactly where SQL Server would.
+int pdo_sqlsrv_sql_scanner( _Inout_ pdo_scanner_t* s );
+
+// Rewrites named markers to positional ones as pdo_parse_params does with pdo_sqlsrv_sql_scanner.
+// names receives each named marker, with its colon, in query order; rewritten is set only if there are any.
+// offsets receives the byte offset of every marker in query order. Returns false if named and positional markers are mixed.
+bool pdo_sqlsrv_rewrite_named_markers( _In_ const zend_string* sql, _In_ bool system_encoding, _Inout_ std::string& rewritten,
+                                       _Inout_ std::vector<std::string>& names, _Inout_ std::vector<size_t>& offsets );
+
+struct pdo_sqlsrv_dbh;
+struct pdo_sqlsrv_stmt;
+
+// Locates a direct query's markers again if its query encoding has changed how they lex.
+void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt );
+
+// Applies a connection encoding change to its direct queries, or throws without changing any of them.
+void pdo_sqlsrv_sync_connection_direct_queries( _Inout_ pdo_sqlsrv_dbh* dbh );
+
+// Adds a direct query to, or removes it from, its connection's list.
+void pdo_sqlsrv_track_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt );
+void pdo_sqlsrv_untrack_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt );
+
+// Identifies the statement for the scanner while the driver calls pdo_parse_params itself.
+class pdo_sqlsrv_sql_scan_scope
+{
+    public:
+        explicit pdo_sqlsrv_sql_scan_scope( _In_ sqlsrv_stmt* stmt );
+        ~pdo_sqlsrv_sql_scan_scope();
+        pdo_sqlsrv_sql_scan_scope( const pdo_sqlsrv_sql_scan_scope& ) = delete;
+        pdo_sqlsrv_sql_scan_scope& operator=( const pdo_sqlsrv_sql_scan_scope& ) = delete;
+
+    private:
+        sqlsrv_stmt* previous;
+};
+
+// Clears any scope left behind when a request is aborted.
+void pdo_sqlsrv_reset_sql_scan_scope( void );
+
 // Parser class used to parse DSN named placeholders.
 class sql_string_parser : private string_parser
 {
     private:
-        bool is_placeholder_char(char);
+        bool system_encoding;
     public:
         void add_key_int_value_pair( _In_ unsigned int value );
-        sql_string_parser(_In_ sqlsrv_context& ctx, _In_ const char* sql_str, _In_ int len, _In_ HashTable* placeholder_ht);
+        sql_string_parser(_In_ sqlsrv_context& ctx, _In_ const char* sql_str, _In_ int len, _In_ HashTable* placeholder_ht,
+                          _In_ bool system_encoding);
         void parse_sql_string(void);
 };
 
@@ -241,6 +295,7 @@ int pdo_sqlsrv_db_handle_factory( _Inout_ pdo_dbh_t *dbh, _In_opt_ zval *driver_
 struct pdo_sqlsrv_dbh : public sqlsrv_conn {
 
     zval* stmts;
+    pdo_sqlsrv_stmt* direct_queries;    // direct queries with parameter markers, which follow encoding changes
     bool direct_query;
     long query_timeout;
     zend_long client_buffer_max_size;
@@ -304,6 +359,10 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
         direct_query_subst_string( NULL ),
         direct_query_subst_string_len( 0 ),
         placeholders(NULL),
+        placeholders_system_encoding( false ),
+        direct_query_system_encoding( false ),
+        prev_direct_query( NULL ),
+        next_direct_query( NULL ),
         bound_column_param_types( NULL ),
         fetch_numeric( false ),
         fetch_datetime( false )
@@ -328,6 +387,10 @@ struct pdo_sqlsrv_stmt : public sqlsrv_stmt {
     const char* direct_query_subst_string;    // if the query is direct, hold the substitution string if using named parameters
     size_t direct_query_subst_string_len;        // length of query string used for direct queries
     HashTable* placeholders;                    // hashtable of named placeholders to keep track of params ordering in emulate prepare
+    bool placeholders_system_encoding;          // query encoding the placeholders were located with
+    bool direct_query_system_encoding;          // query encoding the direct query's named markers were located with
+    pdo_sqlsrv_stmt* prev_direct_query;         // links in the connection's list of direct queries
+    pdo_sqlsrv_stmt* next_direct_query;
 
     pdo_param_type* bound_column_param_types;
     bool fetch_numeric;

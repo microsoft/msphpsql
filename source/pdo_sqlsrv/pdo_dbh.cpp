@@ -581,7 +581,8 @@ struct pdo_dbh_methods pdo_sqlsrv_dbh_methods = {
     pdo_sqlsrv_get_driver_methods,
     NULL,                               // request shutdown not implemented
     NULL,                               // in transaction not implemented
-    NULL                                // get_gc not implemented
+    NULL,                               // get_gc not implemented
+    pdo_sqlsrv_sql_scanner              // T-SQL aware placeholder scanner
 };
 
 // log a function entry point
@@ -597,6 +598,7 @@ struct pdo_dbh_methods pdo_sqlsrv_dbh_methods = {
 pdo_sqlsrv_dbh::pdo_sqlsrv_dbh( _In_ SQLHANDLE h, _In_ error_callback e, _In_ void* driver ) :
     sqlsrv_conn( h, e, driver, SQLSRV_ENCODING_UTF8 ),
     stmts( NULL ),
+    direct_queries( NULL ),
     direct_query( false ),
     query_timeout( QUERY_TIMEOUT_INVALID ),
     client_buffer_max_size( PDO_SQLSRV_G( client_buffer_max_size )),
@@ -833,7 +835,11 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
             // rewrite the query to map named parameters to positional parameters.  We do this rather than use the ODBC named
             // parameters for consistency with the PDO MySQL and PDO ODBC drivers.
             zend_string* rewritten_sql = NULL;
-            int zr = pdo_parse_params(stmt, sql_zstr, &rewritten_sql);
+            int zr;
+            {
+                pdo_sqlsrv_sql_scan_scope scan_scope( driver_stmt );
+                zr = pdo_parse_params(stmt, sql_zstr, &rewritten_sql);
+            }
             sql_rewrite_zstr.reset(rewritten_sql);
             CHECK_ZEND_ERROR(zr, driver_dbh, PDO_SQLSRV_ERROR_PARAM_PARSE) {
                 throw core::CoreException();
@@ -858,6 +864,7 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
             }
             driver_stmt->direct_query_subst_string = estrdup( sql );
             driver_stmt->direct_query_subst_string_len = sql_len;
+            driver_stmt->direct_query_system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
         }
 
         sql_rewrite_zstr.reset();
@@ -866,16 +873,21 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
         // set to the substituted query
         if ( stmt->supports_placeholders == PDO_PLACEHOLDER_NONE ) {
             // parse placeholders in the sql query into the placeholders ht
+            bool system_encoding = pdo_sqlsrv_query_uses_system_encoding(driver_stmt);
             ALLOC_HASHTABLE( placeholders );
             core::sqlsrv_zend_hash_init(*driver_dbh, placeholders, 5, ZVAL_PTR_DTOR /* dtor */, 0 /* persistent */);
             sql_parser = new (sqlsrv_malloc(sizeof(sql_string_parser))) sql_string_parser(*driver_dbh, ZSTR_VAL(stmt->query_string),
-                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders);
+                static_cast<int>(ZSTR_LEN(stmt->query_string)), placeholders, system_encoding);
             sql_parser->parse_sql_string();
             driver_stmt->placeholders = placeholders;
+            driver_stmt->placeholders_system_encoding = system_encoding;
             placeholders.transferred();
         }
 
         stmt->driver_data = driver_stmt;
+        if ( driver_stmt->direct_query && stmt->supports_placeholders != PDO_PLACEHOLDER_NONE ) {
+            pdo_sqlsrv_track_direct_query( driver_stmt );
+        }
         driver_stmt.transferred();
     }
     // everything is cleaned up by this point
@@ -1151,6 +1163,7 @@ bool pdo_sqlsrv_dbh_set_attr(_Inout_ pdo_dbh_t *dbh, _In_ zend_long attr, _Inout
                 if( Z_TYPE_P( val ) != IS_LONG ) {
                     THROW_PDO_ERROR( driver_dbh, PDO_SQLSRV_ERROR_INVALID_ENCODING );
                 }
+                SQLSRV_ENCODING previous = driver_dbh->encoding();
                 attr_value = Z_LVAL_P( val );
                 switch( attr_value ) {
 
@@ -1166,6 +1179,13 @@ bool pdo_sqlsrv_dbh_set_attr(_Inout_ pdo_dbh_t *dbh, _In_ zend_long attr, _Inout
                     default:
                         THROW_PDO_ERROR( driver_dbh, PDO_SQLSRV_ERROR_INVALID_ENCODING );
                         break;
+                }
+                try {
+                    pdo_sqlsrv_sync_connection_direct_queries( driver_dbh );
+                }
+                catch( core::CoreException& ) {
+                    driver_dbh->set_encoding( previous );
+                    throw pdo::PDOException();
                 }
             }
             break;
@@ -1601,6 +1621,50 @@ zend_string * pdo_sqlsrv_dbh_last_id(_Inout_ pdo_dbh_t *dbh, _In_ const zend_str
 // paramtype    - PDO parameter type and string flags.
 // Return:
 // The quoted Zend string, or NULL on failure.
+namespace {
+
+// Rebuilds the emulated-prepare placeholder table with the current query encoding, keeping the position
+// of the marker being quoted, so that the quoter matches each value with the marker PDO substitutes.
+// Returns false, with the error reported on the statement, if the query cannot be parsed with that encoding.
+bool refresh_placeholders( _Inout_ pdo_stmt_t* stmt, _Inout_ pdo_sqlsrv_stmt* driver_stmt, _In_ bool system_encoding )
+{
+    HashTable* old_ht = driver_stmt->placeholders;
+    HashPosition current = zend_hash_get_current_pos( old_ht );
+    HashPosition pos;
+    uint32_t ordinal = 0;
+    for ( zend_hash_internal_pointer_reset_ex( old_ht, &pos );
+          pos != current && zend_hash_get_current_data_ex( old_ht, &pos ) != NULL;
+          zend_hash_move_forward_ex( old_ht, &pos )) {
+        ++ordinal;
+    }
+
+    try {
+        hash_auto_ptr new_ht;
+        ALLOC_HASHTABLE( new_ht );
+        core::sqlsrv_zend_hash_init( *driver_stmt, new_ht, 5, ZVAL_PTR_DTOR, 0 /*persistent*/ );
+        sql_string_parser parser( *driver_stmt, ZSTR_VAL( stmt->query_string ), static_cast<int>( ZSTR_LEN( stmt->query_string )),
+                                  new_ht, system_encoding );
+        parser.parse_sql_string();
+
+        zend_hash_internal_pointer_reset( new_ht );
+        for ( uint32_t i = 0; i < ordinal; ++i ) {
+            zend_hash_move_forward( new_ht );
+        }
+
+        zend_hash_destroy( old_ht );
+        FREE_HASHTABLE( old_ht );
+        driver_stmt->placeholders = new_ht;
+        new_ht.transferred();
+        driver_stmt->placeholders_system_encoding = system_encoding;
+    }
+    catch ( ... ) {
+        return false;
+    }
+    return true;
+}
+
+}
+
 zend_string* pdo_sqlsrv_dbh_quote(_Inout_ pdo_dbh_t* dbh, _In_ const zend_string *unquoted, _In_ enum pdo_param_type paramtype)
 {
     PDO_RESET_DBH_ERROR;
@@ -1640,6 +1704,20 @@ zend_string* pdo_sqlsrv_dbh_quote(_Inout_ pdo_dbh_t* dbh, _In_ const zend_string
 
         pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
         SQLSRV_ASSERT(driver_stmt != NULL, "pdo_sqlsrv_dbh_quote: driver_data object was null");
+
+        // PDO located the markers with the current query encoding, which may have changed since prepare
+        bool system_encoding = pdo_sqlsrv_query_uses_system_encoding(driver_stmt);
+        if (driver_stmt->placeholders != NULL && system_encoding != driver_stmt->placeholders_system_encoding &&
+            !refresh_placeholders(stmt, driver_stmt, system_encoding)) {
+            // stop the substitution; PDO copies the connection's error code to the statement and returns
+            // without reporting the error, which the statement handler has already raised in exception mode
+            strcpy_s(dbh->error_code, sizeof(dbh->error_code), stmt->error_code);
+            if (dbh->error_mode == PDO_ERRMODE_WARNING && driver_stmt->last_error()) {
+                php_error_docref(NULL, E_WARNING, "SQLSTATE[%s]: %s", reinterpret_cast<const char*>(driver_stmt->last_error()->sqlstate),
+                                 reinterpret_cast<const char*>(driver_stmt->last_error()->native_message));
+            }
+            return NULL;
+        }
 
         encoding = driver_stmt->encoding();
         if (encoding == SQLSRV_ENCODING_INVALID || encoding == SQLSRV_ENCODING_DEFAULT) {
