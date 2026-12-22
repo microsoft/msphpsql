@@ -8,8 +8,9 @@ run-tests.php removes a test's .diff file before running it, and test/functional
 reports a FAIL line whose .diff is gone as passed. A test only counts as fixed when the rerun
 prints PASS for it (or run-tests.php's own "passed on retry attempt" warning); otherwise its
 original .diff is restored. Retries stop when the time budget runs out. With --log, the script
-exits 1 before retrying if the first run's log lacks a complete summary. Otherwise it exits 0;
-the remaining .diff files and published results decide the outcome.
+exits 1 before retrying if the first run's log lacks a complete summary, executed no tests, or
+reports borked tests. Otherwise it exits 0; the remaining .diff files and published results
+decide the outcome.
 """
 
 import argparse
@@ -53,15 +54,19 @@ def stop(process):
         pass
 
 
-def completed_test_count(log):
-    """Return the test count from a complete run-tests.php summary in the log, or None."""
+def first_run_summary(log):
+    """Return (executed, borked) from a complete run-tests.php summary in the log, or None."""
     data = Path(log).read_bytes()
     if data.startswith(b"\xff\xfe"):
         text = data.decode("utf-16-le", errors="replace")
     else:
         text = data.decode("utf-8-sig", errors="replace")
-    counts = re.findall(r"^Number of tests\s*:\s*(\d+)", text, re.M)
-    return int(counts[-1]) if counts and "Time taken" in text else None
+    # "Number of tests : <total> <executed>"; only the second count excludes skipped tests.
+    counts = re.findall(r"^Number of tests\s*:\s*\d+\s+(\d+)", text, re.M)
+    if not counts or "Time taken" not in text:
+        return None
+    borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text, re.M)
+    return int(counts[-1]), int(borked[-1]) if borked else 0
 
 
 def rerun(command, tests, timeout):
@@ -100,7 +105,8 @@ def main(argv=None):
     parser.add_argument("--time-budget", type=float, default=900,
                         help="total seconds for all retries; unfinished tests keep their original failure")
     parser.add_argument("--dir", default=".", help="directory containing the .phpt and .diff files")
-    parser.add_argument("--log", help="first-run log; fail before retrying unless it has a complete summary")
+    parser.add_argument("--log", help="first-run log; fail before retrying unless it has a complete summary "
+                                      "with executed tests and no borked tests")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="run-tests.php command, after --")
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -108,11 +114,17 @@ def main(argv=None):
         parser.error("a run-tests.php command is required after --")
 
     if args.log:
-        # A crashed first run can leave a partial log; retrying would hide the tests it never ran.
-        count = completed_test_count(args.log) if Path(args.log).is_file() else None
-        if not count:
-            print(f"##[error]{args.log} has no complete run-tests.php summary with a nonzero test count; "
-                  "the first test run did not finish.")
+        # A crashed, all-skipped or borked first run must fail; retries would otherwise hide it.
+        summary = first_run_summary(args.log) if Path(args.log).is_file() else None
+        if summary is None:
+            print(f"##[error]{args.log} has no complete run-tests.php summary; the first test run did not finish.")
+            return 1
+        executed, borked = summary
+        if executed == 0:
+            print(f"##[error]{args.log} reports no executed tests; every test was skipped.")
+            return 1
+        if borked:
+            print(f"##[error]{args.log} reports {borked} borked test(s); fix them before results can pass.")
             return 1
 
     initial = failed_tests(args.dir)

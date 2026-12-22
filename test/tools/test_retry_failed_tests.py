@@ -118,11 +118,18 @@ class RetryFailedTestsTests(unittest.TestCase):
 
     def test_incomplete_first_run_fails_before_retrying(self):
         summary = "FAIL Fake [flaky.phpt]\nNumber of tests :   10      9\nTime taken      : 5 seconds\n"
-        for log in ("FAIL Fake [flaky.phpt]\n", "Number of tests :    0      0\nTime taken      : 1 seconds\n"):
-            with self.subTest(log=log):
+        cases = (
+            ("FAIL Fake [flaky.phpt]\n", "first test run did not finish"),
+            ("Number of tests :    4      0\nTests skipped   :    4\nTime taken      : 1 seconds\n",
+             "every test was skipped"),
+            ("Number of tests :   10      9\nTests borked    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n",
+             "1 borked test"),
+        )
+        for log, message in cases:
+            with self.subTest(message=message):
                 code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=log)
                 self.assertEqual((code, calls, remaining), (1, [], ["flaky"]))
-                self.assertIn("first test run did not finish", output)
+                self.assertIn(message, output)
         code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=summary)
         self.assertEqual((code, len(calls), remaining), (0, 1, []))
 
