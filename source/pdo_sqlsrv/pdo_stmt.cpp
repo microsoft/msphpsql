@@ -474,6 +474,8 @@ int pdo_sqlsrv_stmt_describe_col( _Inout_ pdo_stmt_t *stmt, _In_ int colno)
 // 1 for success.
 int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
 {
+    // Replaced output destructors may re-enter PDO; finish native teardown first.
+    output_discard_scope discard_scope;
     pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
 
     LOG( SEV_NOTICE, "pdo_sqlsrv_stmt_dtor: entering" );
