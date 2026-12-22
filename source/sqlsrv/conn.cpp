@@ -1267,6 +1267,7 @@ PHP_FUNCTION( sqlsrv_prepare )
 
 PHP_FUNCTION( sqlsrv_query )
 {
+    output_discard_scope discard_scope;
 
     LOG_FUNCTION( "sqlsrv_query" );
 
@@ -1378,7 +1379,7 @@ namespace {
 void sqlsrv_conn_close_stmts( _Inout_ ss_sqlsrv_conn* conn )
 {
     //pre-condition check
-    SQLSRV_ASSERT(( conn->handle() != NULL ), "sqlsrv_conn_close_stmts: Connection handle is NULL. Trying to destroy an "
+    SQLSRV_ASSERT(( conn->sqlsrv_context::handle() != NULL ), "sqlsrv_conn_close_stmts: Connection handle is NULL. Trying to destroy an "
                   "already destroyed connection.");
     SQLSRV_ASSERT(( conn->stmts ), "sqlsrv_conn_close_stmts: Connection doesn't contain a statement array." );
 

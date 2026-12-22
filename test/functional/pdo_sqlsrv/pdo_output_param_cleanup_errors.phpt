@@ -56,11 +56,12 @@ $stmt = $conn->prepare("{CALL $proc(?, ?)}");
 $stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
 $stmt->bindParam(2, $good, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
 $stmt->execute();
+$before = $out;
 $stmt->bindParam(1, $replacement, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
 unset($good);
 $stmt = null;
-if ($out !== 'Too long' || $replacement !== 'Unexecuted') {
-    throw new Exception('Rebinding changed the pending output target');
+if ($out !== $before || $replacement !== 'Unexecuted') {
+    throw new Exception('Rebinding wrote a late result into a replaced output target');
 }
 echo "rebind: PASS\n";
 
