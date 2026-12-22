@@ -1319,6 +1319,7 @@ PHP_FUNCTION( sqlsrv_cancel )
             throw ss::SSException();
         }
 
+        stmt->execution_cancelled = true;
         if (stmt->data_pending) {
             // Cancellation does not unbind buffers or discard partially sent TVP rows.
             stmt->reset_bindings();

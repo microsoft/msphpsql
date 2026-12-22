@@ -20,12 +20,16 @@ class ClosesOutputConnection {
 }
 
 $destroyed = 0;
-foreach (['free', 'destroy', 'unwind'] as $mode) {
+foreach ([
+    [true, 'free'], [true, 'destroy'], [true, 'unwind'],
+    [false, 'free'], [false, 'destroy'], [false, 'unwind'],
+] as [$rowsets, $mode]) {
     $conn = connect();
     $proc = getTempProcName('output_reentrant');
+    $select = $rowsets ? 'SELECT 1 AS marker;' : '';
     $stmt = sqlsrv_query($conn, "CREATE PROCEDURE $proc
         @s nvarchar(16) OUTPUT, @i int OUTPUT AS
-        SET NOCOUNT ON; SELECT 1 AS marker;
+        SET NOCOUNT ON; $select
         SET @s = N'delivered'; SET @i = 42;");
     if ($stmt === false) {
         die(print_r(sqlsrv_errors(), true));
@@ -42,6 +46,9 @@ foreach (['free', 'destroy', 'unwind'] as $mode) {
         die(print_r(sqlsrv_errors(), true));
     }
     $text = new ClosesOutputConnection($conn);
+    if (!$rowsets) {
+        unset($text);
+    }
     if ($mode === 'free') {
         sqlsrv_free_stmt($stmt);
     } elseif ($mode === 'destroy') {
@@ -59,16 +66,19 @@ foreach (['free', 'destroy', 'unwind'] as $mode) {
             }
         }
     }
-    if ($text !== 'delivered' || $integer !== 42 || is_resource($conn)) {
+    if (($rowsets && $text !== 'delivered') || $integer !== 42 || is_resource($conn)) {
         throw new Exception("Incomplete cleanup after $mode");
     }
     echo "$mode: PASS\n";
 }
-if ($destroyed !== 3) {
+if ($destroyed !== 6) {
     throw new Exception('Output destructors did not run exactly once');
 }
 ?>
 --EXPECT--
+free: PASS
+destroy: PASS
+unwind: PASS
 free: PASS
 destroy: PASS
 unwind: PASS

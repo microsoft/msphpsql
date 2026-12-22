@@ -1781,6 +1781,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
 
     bool executed;                        // Whether the statement has been executed yet (used for error messages)
     bool data_pending = false;
+    bool execution_cancelled = false;
     bool retired = false;
     bool binding_pass_active = false;
     sqlsrv_native_connection* binding_connection = nullptr;

@@ -163,7 +163,7 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
 void sqlsrv_stmt::drain_results_on_destruction()
 {
     in_dtor = true;
-    if (!executed || past_next_result_end || retired || binding_connection->cleanup_failed) {
+    if (!executed || execution_cancelled || past_next_result_end || retired || binding_connection->cleanup_failed) {
         return;
     }
 
@@ -179,7 +179,7 @@ void sqlsrv_stmt::drain_results_on_destruction()
     // SQL_ERROR is not proof that output buffers contain complete values.
     if (r == SQL_NO_DATA) {
         params_container.finalize_output_parameters(false);
-        params_container.release_output_references();
+        // Keep references until native teardown: an unchanged output may now hold a user destructor.
     }
 }
 
@@ -729,6 +729,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     stmt->begin_binding_pass();
     stmt->binding_pass_active = false;
     stmt->data_pending = false;
+    stmt->execution_cancelled = false;
     stmt->params_container.current_param = nullptr;
     stmt->params_container.advance_param = true;
 
@@ -4316,7 +4317,6 @@ void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_erro
                     throw;
                 }
                 LOG(SEV_ERROR, "Failed to finalize output parameter %1!u! during statement destruction.", it->first + 1);
-                ptr->release_output_reference();
             }
         }
     }
