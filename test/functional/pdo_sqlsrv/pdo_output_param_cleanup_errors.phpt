@@ -1,0 +1,102 @@
+--TEST--
+PDO destructor finalization preserves exceptions and survives released output bindings
+--SKIPIF--
+<?php require('skipif.inc'); ?>
+--FILE--
+<?php
+require_once('MsCommon.inc');
+
+$conn = connect();
+$proc = getTempProcName('output_cleanup_errors');
+$conn->exec("CREATE PROCEDURE $proc @s nvarchar(50) OUTPUT, @good nvarchar(50) OUTPUT AS
+    SET NOCOUNT ON;
+    SELECT 1 AS a; SELECT 2 AS b;
+    SET @s = N'Too long'; SET @good = N'Final';");
+
+foreach (['close', 'destroy', 'unwind'] as $mode) {
+    $out = $good = '';
+    $stmt = $conn->prepare("{CALL $proc(?, ?)}");
+    $stmt->bindParam(1, $out, PDO::PARAM_STR, 3, PDO::SQLSRV_ENCODING_UTF8);
+    $stmt->bindParam(2, $good, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+    $stmt->execute();
+    if ($mode === 'close') {
+        try {
+            $stmt->closeCursor();
+            throw new Exception('Explicit close did not report truncation');
+        } catch (PDOException $e) {
+            if ($e->getCode() !== 'IMSSP') {
+                throw $e;
+            }
+        }
+        $stmt = null;
+    } elseif ($mode === 'destroy') {
+        $stmt = null;
+        if ($good !== 'Final') {
+            throw new Exception('A bad output prevented another output from finalizing');
+        }
+    } else {
+        try {
+            try {
+                throw new RuntimeException('original');
+            } finally {
+                $stmt = null;
+            }
+        } catch (RuntimeException $e) {
+            if ($e->getMessage() !== 'original' || $good !== 'Final') {
+                throw new Exception('Destructor changed the active exception or skipped cleanup');
+            }
+        }
+    }
+    echo "$mode: PASS\n";
+}
+
+$out = $good = '';
+$replacement = 'Unexecuted';
+$stmt = $conn->prepare("{CALL $proc(?, ?)}");
+$stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->bindParam(2, $good, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->execute();
+$stmt->bindParam(1, $replacement, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+unset($good);
+$stmt = null;
+if ($out !== 'Too long' || $replacement !== 'Unexecuted') {
+    throw new Exception('Rebinding changed the pending output target');
+}
+echo "rebind: PASS\n";
+
+$out = $good = $replacement = '';
+$stmt = $conn->prepare("EXEC $proc @s = :s, @good = :good");
+$stmt->bindParam(':s', $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->bindParam(':good', $good, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->execute();
+$stmt->bindParam(':s', $replacement, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->execute();
+$stmt->closeCursor();
+$stmt = null;
+if ($replacement !== 'Too long' || $good !== 'Final') {
+    throw new Exception('Re-execution did not replace the retained output reference');
+}
+echo "reexecute: PASS\n";
+
+$failedProc = $proc . '_fail';
+$conn->exec("CREATE PROCEDURE $failedProc @s nvarchar(50) OUTPUT AS
+    SET NOCOUNT ON; SELECT 1 AS a; THROW 50000, 'Drain failed', 1;");
+$out = '';
+$stmt = $conn->prepare("{CALL $failedProc(?)}");
+$stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+$stmt->execute();
+$before = bin2hex($out);
+$stmt = null;
+if (bin2hex($out) !== $before) {
+    throw new Exception('Failed drain finalized an incomplete output');
+}
+echo "failed drain: PASS\n";
+$conn = null;
+?>
+--EXPECT--
+close: PASS
+destroy: PASS
+unwind: PASS
+rebind: PASS
+reexecute: PASS
+failed drain: PASS

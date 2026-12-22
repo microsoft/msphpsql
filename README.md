@@ -94,6 +94,12 @@ For full instructions on installing the drivers with PIE on supported Unix platf
 ## Sample Code
 For PHP code samples, please see the [sample](https://github.com/Microsoft/msphpsql/tree/master/sample) folder or the [code samples on Microsoft Docs](https://docs.microsoft.com/sql/connect/php/code-samples-for-php-sql-driver). For information on how to use the driver, see [Microsoft Drivers for PHP for Microsoft SQL Server][phpdoc].
 
+### Stored-procedure output parameters
+
+Output and input/output values are available only after the statement's results have completed successfully. Advance `sqlsrv_next_result()` until it returns `null` (handle `false` as an error), or explicitly call PDO `closeCursor()` and handle any failure before reading outputs.
+
+Freeing or destroying a statement also drains pending results and finalizes outputs if draining succeeds. This can change referenced PHP variables at destruction time, including string encoding, length and NULL values. Destruction does not throw conversion errors: SQLSRV records them in `sqlsrv_errors()` and PDO uses driver logging. Prefer explicit result completion when the application needs to detect errors. Outputs are not guaranteed after execution, draining or conversion fails; cancelling a statement is not successful result completion.
+
 ## Limitations and Known Issues
 Please refer to [Releases][releases] for the latest limitations and known issues.
 

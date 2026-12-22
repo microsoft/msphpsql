@@ -578,7 +578,8 @@ bool pdo_sqlsrv_handle_stmt_error(_Inout_ sqlsrv_context& ctx, _In_opt_ unsigned
     format_or_get_all_errors(ctx, sqlsrv_error_code, error, pdo_stmt->error_code, print_args);
 
     // error_mode is valid because PDO API has already taken care of invalid ones
-    if (!warning && pdo_stmt->dbh->error_mode == PDO_ERRMODE_EXCEPTION) {
+    sqlsrv_stmt& driver_stmt = static_cast<sqlsrv_stmt&>(ctx);
+    if (!warning && !driver_stmt.in_dtor && pdo_stmt->dbh->error_mode == PDO_ERRMODE_EXCEPTION) {
         pdo_sqlsrv_throw_exception(error);
     }
     ctx.set_last_error(error);

@@ -1529,16 +1529,19 @@ struct sqlsrv_param_inout : public sqlsrv_param
     SQLSRV_PHPTYPE  php_out_type;   // Used to convert output param when necessary
     bool            was_bool;       // false by default - the original parameter was a boolean zval
     sqlsrv_stmt*    stmt;           // NULL by default - points to the statement object mainly for error processing
+    zval            retained_param_z; // Keeps a pending output alive after PDO releases its binding record
 
     sqlsrv_param_inout(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type,
                        _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, SQLSRV_PHPTYPE php_out_type) :
         sqlsrv_param(param_num, dir, enc, sql_type, col_size, dec_digits),
         php_out_type(php_out_type), was_bool(false), stmt(NULL)
     {
+        ZVAL_UNDEF(&retained_param_z);
     }
 
-    virtual ~sqlsrv_param_inout() { param_ptr_z = NULL; }
-    virtual void release_data() { param_ptr_z = NULL; }
+    virtual ~sqlsrv_param_inout() { sqlsrv_param_inout::release_data(); }
+    virtual void release_data();
+    void retain_output_reference(_In_ zval* param_z);
 
     virtual bool prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z);
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
@@ -1631,7 +1634,7 @@ struct sqlsrv_params_container
     }
 
     void clean_up_param_data(_In_opt_ bool only_input = false);
-    void finalize_output_parameters();
+    void finalize_output_parameters(_In_ bool throw_on_errors = true);
 
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);
@@ -1726,6 +1729,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
 
     void free_param_data( void );
     virtual void new_result_set( void );
+    void drain_results_on_destruction();
 
     // free sensitivity classification metadata
     void clean_up_sensitivity_metadata();
@@ -1749,6 +1753,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     bool fetch_called;                    // Used by core_sqlsrv_get_field to return an informative error if fetch not yet called
     int last_field_index;                 // last field retrieved by core_sqlsrv_get_field
     bool past_next_result_end;            // core_sqlsrv_next_result sets this to true when the statement goes beyond the last results
+    bool in_dtor;                        // Destructor diagnostics must not raise a new PHP exception
     short column_count;                   // Number of columns in the current result set obtained from SQLNumResultCols
     long row_count;                       // Number of rows in the current result set obtained from SQLRowCount
     unsigned long query_timeout;          // maximum allowed statement execution time

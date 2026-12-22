@@ -131,6 +131,7 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     fetch_called( false ),
     last_field_index( -1 ),
     past_next_result_end( false ),
+    in_dtor( false ),
     column_count( ACTIVE_NUM_COLS_INVALID ),
     row_count( ACTIVE_NUM_ROWS_INVALID ),
     query_timeout( QUERY_TIMEOUT_INVALID ),
@@ -151,6 +152,28 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     // initialize the field cache
     array_init(&field_cache);
     core::sqlsrv_zend_hash_init(*conn, Z_ARRVAL(field_cache), 5 /* # of buckets */, field_cache_dtor, 0 /*persistent*/);
+}
+
+void sqlsrv_stmt::drain_results_on_destruction()
+{
+    in_dtor = true;
+    if (!executed || past_next_result_end) {
+        return;
+    }
+
+    // Keep the raw drain: cancelling or constructing intermediate result sets here
+    // can interrupt MARS batches and roll back implicit transactions.
+    close_active_stream(this);
+    SQLRETURN r = SQL_SUCCESS;
+    while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
+        r = SQLMoreResults(handle());
+    }
+    past_next_result_end = true;
+
+    // SQL_ERROR is not proof that output buffers contain complete values.
+    if (r == SQL_NO_DATA) {
+        params_container.finalize_output_parameters(false);
+    }
 }
 
 // desctructor for sqlsrv statement.
@@ -2756,8 +2779,25 @@ bool sqlsrv_param::send_data_packet(_Inout_ sqlsrv_stmt* stmt)
     } // NOT EOF
 }
 
+void sqlsrv_param_inout::release_data()
+{
+    param_ptr_z = NULL;
+    zval_ptr_dtor(&retained_param_z);
+    ZVAL_UNDEF(&retained_param_z);
+}
+
+void sqlsrv_param_inout::retain_output_reference(_In_ zval* param_z)
+{
+    if (param_ptr_z == param_z) {
+        // PDO frees binding records before invoking the driver statement destructor.
+        ZVAL_COPY(&retained_param_z, param_z);
+        param_ptr_z = &retained_param_z;
+    }
+}
+
 bool sqlsrv_param_inout::prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z)
 {
+    release_data();
     // Save the output param reference now
     param_ptr_z = param_ref;
 
@@ -2983,7 +3023,7 @@ void sqlsrv_param_inout::finalize_output_value()
     }
 
     value_z = NULL;
-    param_ptr_z = NULL; // Do not keep the reference now that the output param has been processed
+    release_data();
 }
 
 // A helper method called by finalize_output_value() to finalize output string parameters
@@ -3791,13 +3831,22 @@ void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = f
 // while being processed). This function updates the lengths of output parameter strings from the strlen_or_indptr
 // argument passed to SQLBindParameter. It also converts output strings from UTF-16 to UTF-8 if necessary.
 // If a NULL was returned by SQL Server to any output parameter, set the parameter to NULL as well
-void sqlsrv_params_container::finalize_output_parameters()
+void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_errors)
 {
     std::map<SQLUSMALLINT, sqlsrv_param*>::iterator it;
     for (it = output_params.begin(); it != output_params.end(); ++it) {
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
         if (ptr) {
-            ptr->finalize_output_value();
+            try {
+                ptr->finalize_output_value();
+            }
+            catch (core::CoreException&) {
+                if (throw_on_errors) {
+                    throw;
+                }
+                LOG(SEV_ERROR, "Failed to finalize output parameter %1!u! during statement destruction.", it->first + 1);
+                ptr->release_data();
+            }
         }
     }
 }

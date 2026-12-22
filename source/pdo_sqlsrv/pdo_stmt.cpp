@@ -494,20 +494,7 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
         driver_stmt->placeholders = NULL;
     }
 
-    // Consume all pending result sets before freeing the statement handle.
-    // When MARS is enabled, freeing a statement with unconsumed results causes
-    // the ODBC driver to cancel the batch execution, which can roll back
-    // uncommitted implicit transactions, leading to silent data loss.
-    // This can occur when triggers, SET STATISTICS, or SET NOCOUNT OFF
-    // generate additional result sets beyond the primary result.
-    if (driver_stmt->executed && !driver_stmt->past_next_result_end) {
-        close_active_stream(driver_stmt);
-        SQLRETURN r = SQL_SUCCESS;
-        while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
-            r = SQLMoreResults(driver_stmt->handle());
-        }
-        driver_stmt->past_next_result_end = true;
-    }
+    driver_stmt->drain_results_on_destruction();
 
     (( sqlsrv_stmt* )driver_stmt )->~sqlsrv_stmt();
 
@@ -1394,6 +1381,14 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                 }
                 break;
             case PDO_PARAM_EVT_FREE:
+                if (param->is_param && stmt->driver_data != NULL) {
+                    sqlsrv_stmt* driver_stmt = static_cast<sqlsrv_stmt*>(stmt->driver_data);
+                    sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>(
+                        driver_stmt->params_container.find_param(static_cast<SQLUSMALLINT>(param->paramno), false));
+                    if (output != NULL) {
+                        output->retain_output_reference(&param->parameter);
+                    }
+                }
                 break;
             // bind the parameter in the core layer
             case PDO_PARAM_EVT_EXEC_PRE:
