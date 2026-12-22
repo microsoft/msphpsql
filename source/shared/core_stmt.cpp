@@ -1273,7 +1273,19 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
 
             if( finalize_output_params ) {
                 // if we're finished processing result sets, handle the output parameters
-                stmt->params_container.finalize_output_parameters();
+                try {
+                    stmt->params_container.finalize_output_parameters();
+                }
+                catch( core::CoreException& ) {
+                    // Keep the raw partial write that ODBC made for outputs that were not converted.
+                    for( auto& parameter : stmt->params_container.output_params ) {
+                        sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>( parameter.second );
+                        if( output != nullptr ) {
+                            output->preserve_output_buffer();
+                        }
+                    }
+                    throw;
+                }
                 // No further result can deliver outputs, so the PHP variables need not stay referenced.
                 stmt->params_container.release_output_references();
             }
@@ -3978,6 +3990,7 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
 
     if (num_rows == 0) {
         size_t ordinal = param_pos + 1;
+        stmt->native_bindings->parameter_focus = true;
         core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(ordinal), SQL_IS_INTEGER);
         for (auto& column : tvp_columns) {
             sqlsrv_param_tvp* column_param = column.second;
@@ -3986,6 +3999,7 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
             column_param->bind_param(stmt);
         }
         core::SQLSetStmtAttr(stmt, SQL_SOPT_SS_PARAM_FOCUS, reinterpret_cast<SQLPOINTER>(0), SQL_IS_INTEGER);
+        stmt->native_bindings->parameter_focus = false;
         return;
     }
 
