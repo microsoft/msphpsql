@@ -163,7 +163,8 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
 void sqlsrv_stmt::drain_results_on_destruction()
 {
     in_dtor = true;
-    if (!executed || execution_cancelled || past_next_result_end || retired || binding_connection->cleanup_failed) {
+    if (!executed || execution_cancelled || result_traversal_failed || past_next_result_end ||
+        retired || binding_connection->cleanup_failed) {
         return;
     }
 
@@ -730,6 +731,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     stmt->binding_pass_active = false;
     stmt->data_pending = false;
     stmt->execution_cancelled = false;
+    stmt->result_traversal_failed = false;
     stmt->params_container.current_param = nullptr;
     stmt->params_container.advance_param = true;
 
@@ -1222,6 +1224,7 @@ bool core_sqlsrv_has_any_result( _Inout_ sqlsrv_stmt* stmt )
 
 void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_output_params, _In_ bool throw_on_errors, _In_ bool report_errors )
 {
+    SQLRETURN r = SQL_ERROR;
     try {
 
         // make sure that the statement has been executed.
@@ -1237,8 +1240,6 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
 
         //Clear column sql types and sql display sizes.
         zend_hash_clean( Z_ARRVAL( stmt->col_cache ));
-
-        SQLRETURN r;
 
         if( throw_on_errors ) {
             // Use the throwing wrapper for callers that require fail-fast
@@ -1331,6 +1332,10 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
         // we must NOT cancel because the handle is still valid and the
         // batch remains navigable after a mid-batch statement failure.
         if( throw_on_errors ) {
+            // Conversion can fail after SQL_NO_DATA without invalidating the other outputs.
+            if (r != SQL_NO_DATA) {
+                stmt->result_traversal_failed = true;
+            }
             SQLCancel( stmt->handle() );
         }
         throw e;

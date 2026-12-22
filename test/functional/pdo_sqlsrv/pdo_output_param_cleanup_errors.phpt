@@ -29,6 +29,9 @@ foreach (['close', 'destroy', 'unwind'] as $mode) {
             }
         }
         $stmt = null;
+        if ($good !== 'Final') {
+            throw new Exception('A conversion failure prevented another output from finalizing');
+        }
     } elseif ($mode === 'destroy') {
         $stmt = null;
         if ($good !== 'Final') {
@@ -80,18 +83,39 @@ if ($replacement !== 'Too long' || $good !== 'Final') {
 echo "reexecute: PASS\n";
 
 $failedProc = $proc . '_fail';
-$conn->exec("CREATE PROCEDURE $failedProc @s nvarchar(50) OUTPUT AS
-    SET NOCOUNT ON; SELECT 1 AS a; THROW 50000, 'Drain failed', 1;");
-$out = '';
-$stmt = $conn->prepare("{CALL $failedProc(?)}");
-$stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
-$stmt->execute();
-$before = bin2hex($out);
-$stmt = null;
-if (bin2hex($out) !== $before) {
-    throw new Exception('Failed drain finalized an incomplete output');
+$conn->exec("CREATE PROCEDURE $failedProc @s nvarchar(50) OUTPUT, @fail bit AS
+    SET NOCOUNT ON; SELECT 1 AS a;
+    IF @fail = 1 THROW 50000, 'Drain failed', 1;
+    SET @s = N'Final';");
+foreach (['drain', 'completion', 'reexecute'] as $mode) {
+    $out = '';
+    $fail = 1;
+    $stmt = $conn->prepare("{CALL $failedProc(?, ?)}");
+    $stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+    $stmt->bindParam(2, $fail, PDO::PARAM_INT);
+    $stmt->execute();
+    if ($mode !== 'drain') {
+        try {
+            $stmt->closeCursor();
+            throw new Exception('Explicit completion did not report the traversal error');
+        } catch (PDOException $e) {
+            if (strpos($e->getMessage(), 'Drain failed') === false) {
+                throw $e;
+            }
+        }
+        $out = 'Changed after failure';
+    }
+    if ($mode === 'reexecute') {
+        $fail = 0;
+        $stmt->execute();
+    }
+    $expected = $mode === 'reexecute' ? 'Final' : $out;
+    $stmt = null;
+    if ($out !== $expected) {
+        throw new Exception("Failed $mode finalized an incomplete output");
+    }
+    echo $mode === 'reexecute' ? "reexecute after failure: PASS\n" : "failed $mode: PASS\n";
 }
-echo "failed drain: PASS\n";
 $conn = null;
 ?>
 --EXPECT--
@@ -101,3 +125,5 @@ unwind: PASS
 rebind: PASS
 reexecute: PASS
 failed drain: PASS
+failed completion: PASS
+reexecute after failure: PASS
