@@ -1343,6 +1343,8 @@ PHP_FUNCTION( sqlsrv_cancel )
 
 void __cdecl sqlsrv_stmt_dtor( _Inout_ zend_resource *rsrc )
 {
+    // Output destructors may close the connection, so defer them until native teardown finishes.
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_stmt_dtor" );
 
     // get the structure
