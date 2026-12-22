@@ -277,6 +277,7 @@ sqlsrv_phptype ss_sqlsrv_stmt::sql_type_to_php_type( _In_ SQLINTEGER sql_type, _
 
 PHP_FUNCTION( sqlsrv_execute )
 {
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_execute" );
 
     ss_sqlsrv_stmt* stmt = NULL;
@@ -561,6 +562,7 @@ PHP_FUNCTION( sqlsrv_field_metadata )
 
 PHP_FUNCTION( sqlsrv_next_result )
 {
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_next_result" );
 
     ss_sqlsrv_stmt* stmt = NULL;
@@ -718,7 +720,7 @@ PHP_FUNCTION( sqlsrv_num_fields )
         RETURN_LONG( fields );
     }
 
-    catch( ss::SSException& ) {
+    catch( core::CoreException& ) {
 
         RETURN_FALSE;
     }
@@ -1008,6 +1010,7 @@ PHP_FUNCTION( sqlsrv_has_rows )
 
 PHP_FUNCTION( sqlsrv_send_stream_data )
 {
+    output_discard_scope discard_scope;
     sqlsrv_stmt* stmt = NULL;
 
     LOG_FUNCTION( "sqlsrv_send_stream_data" );
@@ -1017,6 +1020,10 @@ PHP_FUNCTION( sqlsrv_send_stream_data )
 
     try {
 
+        stmt->handle();
+        CHECK_CUSTOM_ERROR(!stmt->executed, stmt, SQLSRV_ERROR_STATEMENT_NOT_EXECUTED) {
+            throw ss::SSException();
+        }
         // if everything was sent at execute time, just return that there is nothing more to send.
         if( stmt->send_streams_at_exec ) {
             RETURN_NULL();
@@ -1237,7 +1244,7 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
                         }
                     }
                 } catch (core::CoreException&) {
-                    SQLFreeStmt(stmt->handle(), SQL_RESET_PARAMS);
+                    stmt->binding_pass_active = false;
                     throw;
                 }
             }
@@ -1270,9 +1277,7 @@ void bind_params( _Inout_ ss_sqlsrv_stmt* stmt )
 #pragma warning(pop)
     }
     catch( core::CoreException& ) {
-        stmt->free_param_data();
-
-        SQLFreeStmt( stmt->handle(), SQL_RESET_PARAMS );
+        stmt->abort_execution();
         // Keep prepared TVP references so callers can correct metadata errors and retry.
         if (!stmt->prepared || !stmt->has_tvp_bindings) {
             zval_ptr_dtor( stmt->params_z );
@@ -1314,6 +1319,16 @@ PHP_FUNCTION( sqlsrv_cancel )
             throw ss::SSException();
         }
 
+        if (stmt->data_pending) {
+            // Cancellation does not unbind buffers or discard partially sent TVP rows.
+            stmt->reset_bindings();
+            stmt->executed = false;
+            stmt->data_pending = false;
+            stmt->past_next_result_end = true;
+            stmt->binding_pass_active = false;
+            stmt->free_param_data();
+        }
+
         RETURN_TRUE;
     }
     catch( core::CoreException& ) {
@@ -1343,7 +1358,8 @@ void __cdecl sqlsrv_stmt_dtor( _Inout_ zend_resource *rsrc )
     // When MARS is enabled, freeing a statement with unconsumed results causes
     // the ODBC driver to cancel the batch execution, which can roll back
     // uncommitted implicit transactions, leading to silent data loss.
-    if (stmt->executed && !stmt->past_next_result_end) {
+    if (stmt->executed && !stmt->past_next_result_end &&
+        !stmt->retired && !stmt->binding_connection->cleanup_failed) {
         close_active_stream(stmt);
         SQLRETURN r = SQL_SUCCESS;
         while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {

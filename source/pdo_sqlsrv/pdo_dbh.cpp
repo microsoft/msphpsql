@@ -931,6 +931,7 @@ bool pdo_sqlsrv_dbh_prepare(_Inout_ pdo_dbh_t *dbh, _In_ zend_string *sql_zstr, 
 // # of rows affected, -1 for an error.
 zend_long pdo_sqlsrv_dbh_do(_Inout_ pdo_dbh_t *dbh, _In_ const zend_string *sql)
 {
+    output_discard_scope discard_scope;
     PDO_RESET_DBH_ERROR;
     PDO_VALIDATE_CONN;
     PDO_LOG_DBH_ENTRY;
@@ -984,11 +985,11 @@ zend_long pdo_sqlsrv_dbh_do(_Inout_ pdo_dbh_t *dbh, _In_ const zend_string *sql)
 
         // copy any errors on the statement to the connection so that the user sees them, since the statement is released
         // before this method returns
-        strcpy_s( dbh->error_code, sizeof( dbh->error_code ),
-                  reinterpret_cast<const char*>( driver_stmt->last_error()->sqlstate ));
-        driver_dbh->set_last_error( driver_stmt->last_error() );
-
+        // The statement is absent when its allocation failed; the connection already carries that error.
         if( driver_stmt ) {
+            strcpy_s( dbh->error_code, sizeof( dbh->error_code ),
+                      reinterpret_cast<const char*>( driver_stmt->last_error()->sqlstate ));
+            driver_dbh->set_last_error( driver_stmt->last_error() );
             driver_stmt->~sqlsrv_stmt();
         }
 
@@ -1588,11 +1589,11 @@ zend_string * pdo_sqlsrv_dbh_last_id(_Inout_ pdo_dbh_t *dbh, _In_ const zend_str
 
         // copy any errors on the statement to the connection so that the user sees them, since the statement is released
         // before this method returns
-        strcpy_s( dbh->error_code, sizeof( dbh->error_code ),
-                  reinterpret_cast<const char*>( driver_stmt->last_error()->sqlstate ));
-        driver_dbh->set_last_error( driver_stmt->last_error() );
-
+        // The statement is absent when its allocation failed; the connection already carries that error.
         if( driver_stmt ) {
+            strcpy_s( dbh->error_code, sizeof( dbh->error_code ),
+                      reinterpret_cast<const char*>( driver_stmt->last_error()->sqlstate ));
+            driver_dbh->set_last_error( driver_stmt->last_error() );
             driver_stmt->~sqlsrv_stmt();
         }
         zval_ptr_dtor(&name_z);
