@@ -482,6 +482,18 @@ ss_error SS_ERRORS[] = {
         { IMSSP, (SQLCHAR*) "Bounded VARCHAR declarations currently support ASCII input only. Use NVARCHAR, VARCHAR(MAX), or automatic sizing for non-ASCII input.", -132, false }
     },
 
+    {
+        SQLSRV_ERROR_INVALID_PARAMETER_BUFFER,
+        { IMSSP, (SQLCHAR*) "An invalid parameter buffer or continuation token was provided.", -133, false }
+    },
+    {
+        SQLSRV_ERROR_STATEMENT_RETIRED,
+        { IMSSP, (SQLCHAR*) "The statement is unavailable after a parameter cleanup failure. Prepare a new statement.", -134, false }
+    },
+    {
+        SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
+        { IMSSP, (SQLCHAR*) "The connection is unavailable after a native cleanup failure. Close it and create a new connection.", -135, false }
+    },
     // terminate the list of errors/warnings
     { UINT_MAX, {} }
 };
