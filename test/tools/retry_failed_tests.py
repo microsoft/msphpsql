@@ -116,10 +116,18 @@ def start_windows_job(command):
         return process, kernel32, job
     except Exception:
         if process is not None:
-            if not kernel32.TerminateJobObject(job, 1):
-                process.kill()
-            process.wait()
-        kernel32.CloseHandle(job)
+            try:
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        if process.poll() is None:
+                            raise
+            finally:
+                kernel32.CloseHandle(job)
+                process.wait()
+        else:
+            kernel32.CloseHandle(job)
         raise
 
 
@@ -181,6 +189,7 @@ def rerun(command, tests, timeout):
         process.wait()
     finally:
         timer.cancel()
+        timer.join()
         process.stdout.close()
         if job is not None:
             kernel32.CloseHandle(job)
