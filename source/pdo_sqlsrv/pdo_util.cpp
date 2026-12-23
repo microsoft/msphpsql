@@ -525,6 +525,10 @@ pdo_error PDO_ERRORS[] = {
         SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
         { IMSSP, (SQLCHAR*) "The json SQL type is supported only for input parameters.", -115, false }
     },
+    {
+        SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
+        { IMSSP, (SQLCHAR*) "Metadata for column %2!d! of Table-Valued Param %1!d! is unavailable. The server catalog does not describe its type.", -116, true }
+    },
 
     { UINT_MAX, {} }
 };

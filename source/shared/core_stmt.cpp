@@ -3700,7 +3700,30 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
         throw core::CoreException();
     }
 
-    rc = SQLColumns(chstmt, NULL, 0, schema, SQL_NTS, reinterpret_cast<SQLCHAR*>(table_type), SQL_NTS, NULL, 0);
+    // SQLColumns treats schema and table names as search patterns, so escape them to match only the named type.
+    SQLCHAR escape[8] = { 0 };
+    SQLSMALLINT escape_length = 0;
+    check_metadata(SQLGetInfo(*(stmt->conn), SQL_SEARCH_PATTERN_ESCAPE, escape, sizeof(escape), &escape_length));
+    CHECK_CUSTOM_ERROR(escape_length < 0 || escape_length >= static_cast<SQLSMALLINT>(sizeof(escape)),
+        stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+        throw core::CoreException();
+    }
+    const std::string escape_text(reinterpret_cast<char*>(escape), escape_length);
+    auto escape_pattern = [&escape_text](const char* name) {
+        std::string pattern;
+        for (const char* p = name; *p != '\0'; ++p) {
+            if (!escape_text.empty() && (*p == '_' || *p == '%' || escape_text.find(*p) != std::string::npos)) {
+                pattern += escape_text;
+            }
+            pattern += *p;
+        }
+        return pattern;
+    };
+    std::string table_pattern = escape_pattern(table_type);
+    std::string schema_pattern = schema ? escape_pattern(reinterpret_cast<char*>(schema)) : std::string();
+
+    rc = SQLColumns(chstmt, NULL, 0, schema ? reinterpret_cast<SQLCHAR*>(&schema_pattern[0]) : NULL, SQL_NTS,
+        reinterpret_cast<SQLCHAR*>(&table_pattern[0]), SQL_NTS, NULL, 0);
 
     CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(rc), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
         throw core::CoreException();
@@ -3719,8 +3742,10 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
         check_metadata(SQLBindCol(chstmt, 5, SQL_C_SSHORT, &data_type, 0, &cb_data_type));
         check_metadata(SQLBindCol(chstmt, 7, SQL_C_SLONG, &col_size, 0, &cb_col_size));
         check_metadata(SQLBindCol(chstmt, 9, SQL_C_SSHORT, &dec_digits, 0, &cb_dec_digits));
+        SQLINTEGER ordinal = 0;
+        SQLLEN cb_ordinal = 0;
+        check_metadata(SQLBindCol(chstmt, 17, SQL_C_SLONG, &ordinal, 0, &cb_ordinal));
 
-        SQLUSMALLINT pos = 0;
         while (true) {
             rc = SQLFetch(chstmt);
             if (rc == SQL_NO_DATA) {
@@ -3745,6 +3770,14 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
                 throw core::CoreException();
             }
 
+            // Columns are placed by ORDINAL_POSITION so an omitted column cannot shift its successors.
+            CHECK_CUSTOM_ERROR(cb_ordinal == SQL_NULL_DATA || ordinal < 1 || ordinal > SHRT_MAX ||
+                tvp_columns.count(static_cast<SQLUSMALLINT>(ordinal - 1)) != 0,
+                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+            SQLUSMALLINT pos = static_cast<SQLUSMALLINT>(ordinal - 1);
+
             sqlsrv_malloc_auto_ptr<sqlsrv_param_tvp> param_ptr;
 
             // The SQL data type is used to derive the column encoding
@@ -3756,8 +3789,16 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
 
             tvp_columns[pos] = param_ptr.get();
             param_ptr.transferred();
+        }
 
-            pos++;
+        // The catalog procedure can omit columns of types it does not describe; never bind around the gap.
+        SQLUSMALLINT expected = 0;
+        for (const auto& column : tvp_columns) {
+            CHECK_CUSTOM_ERROR(column.first != expected, stmt, SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
+                param_pos + 1, static_cast<int>(expected) + 1, NULL) {
+                throw core::CoreException();
+            }
+            expected++;
         }
     } else {
         THROW_CORE_ERROR(stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL);
