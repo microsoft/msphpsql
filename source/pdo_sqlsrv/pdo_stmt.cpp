@@ -474,6 +474,8 @@ int pdo_sqlsrv_stmt_describe_col( _Inout_ pdo_stmt_t *stmt, _In_ int colno)
 // 1 for success.
 int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
 {
+    // Replaced output destructors may re-enter PDO; finish native teardown first.
+    output_discard_scope discard_scope;
     pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
 
     LOG( SEV_NOTICE, "pdo_sqlsrv_stmt_dtor: entering" );
@@ -497,21 +499,7 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
 
     pdo_sqlsrv_untrack_direct_query( driver_stmt );
 
-    // Consume all pending result sets before freeing the statement handle.
-    // When MARS is enabled, freeing a statement with unconsumed results causes
-    // the ODBC driver to cancel the batch execution, which can roll back
-    // uncommitted implicit transactions, leading to silent data loss.
-    // This can occur when triggers, SET STATISTICS, or SET NOCOUNT OFF
-    // generate additional result sets beyond the primary result.
-    if (driver_stmt->executed && !driver_stmt->past_next_result_end &&
-        !driver_stmt->retired && !driver_stmt->binding_connection->cleanup_failed) {
-        close_active_stream(driver_stmt);
-        SQLRETURN r = SQL_SUCCESS;
-        while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
-            r = SQLMoreResults(driver_stmt->handle());
-        }
-        driver_stmt->past_next_result_end = true;
-    }
+    driver_stmt->drain_results_on_destruction();
 
     (( sqlsrv_stmt* )driver_stmt )->~sqlsrv_stmt();
 
@@ -1601,7 +1589,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                     freed_stmt->binding_pass_active = false;
                     // A replaced binding must not write a late result into the user's variable
                     // (e.g. when the previous execution is drained by the next execute()).
-                    if (param->is_param && param->paramno >= 0) {
+                    // Object teardown frees PDO records before the driver drains results.
+                    if (param->is_param && param->paramno >= 0 &&
+                        !(OBJ_FLAGS(&stmt->std) & IS_OBJ_FREE_CALLED)) {
                         sqlsrv_param_inout* replaced = dynamic_cast<sqlsrv_param_inout*>(
                             freed_stmt->params_container.find_param(static_cast<SQLUSMALLINT>(param->paramno), false));
                         if (replaced != nullptr) {

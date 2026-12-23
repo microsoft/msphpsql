@@ -1319,6 +1319,7 @@ PHP_FUNCTION( sqlsrv_cancel )
             throw ss::SSException();
         }
 
+        stmt->execution_cancelled = true;
         if (stmt->data_pending) {
             // Cancellation does not unbind buffers or discard partially sent TVP rows.
             stmt->reset_bindings();
@@ -1343,6 +1344,8 @@ PHP_FUNCTION( sqlsrv_cancel )
 
 void __cdecl sqlsrv_stmt_dtor( _Inout_ zend_resource *rsrc )
 {
+    // Output destructors may close the connection, so defer them until native teardown finishes.
+    output_discard_scope discard_scope;
     LOG_FUNCTION( "sqlsrv_stmt_dtor" );
 
     // get the structure
@@ -1354,19 +1357,7 @@ void __cdecl sqlsrv_stmt_dtor( _Inout_ zend_resource *rsrc )
         }
     }
 
-    // Consume all pending result sets before freeing the statement handle.
-    // When MARS is enabled, freeing a statement with unconsumed results causes
-    // the ODBC driver to cancel the batch execution, which can roll back
-    // uncommitted implicit transactions, leading to silent data loss.
-    if (stmt->executed && !stmt->past_next_result_end &&
-        !stmt->retired && !stmt->binding_connection->cleanup_failed) {
-        close_active_stream(stmt);
-        SQLRETURN r = SQL_SUCCESS;
-        while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
-            r = SQLMoreResults(stmt->handle());
-        }
-        stmt->past_next_result_end = true;
-    }
+    stmt->drain_results_on_destruction();
 
     stmt->~ss_sqlsrv_stmt();
     sqlsrv_free( stmt );

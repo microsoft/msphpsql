@@ -131,6 +131,7 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     fetch_called( false ),
     last_field_index( -1 ),
     past_next_result_end( false ),
+    in_dtor( false ),
     column_count( ACTIVE_NUM_COLS_INVALID ),
     row_count( ACTIVE_NUM_ROWS_INVALID ),
     query_timeout( QUERY_TIMEOUT_INVALID ),
@@ -157,6 +158,30 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     }
     binding_connection = conn->native_bindings;
     native_bindings = binding_connection->add_statement(handle);
+}
+
+void sqlsrv_stmt::drain_results_on_destruction()
+{
+    in_dtor = true;
+    if (!executed || execution_cancelled || past_next_result_end ||
+        retired || binding_connection->cleanup_failed) {
+        return;
+    }
+
+    // Keep the raw drain: cancelling or constructing intermediate result sets here
+    // can interrupt MARS batches and roll back implicit transactions.
+    close_active_stream(this);
+    SQLRETURN r = SQL_SUCCESS;
+    while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
+        r = SQLMoreResults(handle());
+    }
+    past_next_result_end = true;
+
+    // Neither SQL_ERROR nor a previously surfaced traversal error proves outputs are complete.
+    if (r == SQL_NO_DATA && !result_traversal_failed) {
+        params_container.finalize_output_parameters(false);
+        // Keep references until native teardown: an unchanged output may now hold a user destructor.
+    }
 }
 
 // desctructor for sqlsrv statement.
@@ -705,6 +730,8 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     stmt->begin_binding_pass();
     stmt->binding_pass_active = false;
     stmt->data_pending = false;
+    stmt->execution_cancelled = false;
+    stmt->result_traversal_failed = false;
     stmt->params_container.current_param = nullptr;
     stmt->params_container.advance_param = true;
 
@@ -1197,6 +1224,7 @@ bool core_sqlsrv_has_any_result( _Inout_ sqlsrv_stmt* stmt )
 
 void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_output_params, _In_ bool throw_on_errors, _In_ bool report_errors )
 {
+    SQLRETURN r = SQL_ERROR;
     try {
 
         // make sure that the statement has been executed.
@@ -1212,8 +1240,6 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
 
         //Clear column sql types and sql display sizes.
         zend_hash_clean( Z_ARRVAL( stmt->col_cache ));
-
-        SQLRETURN r;
 
         if( throw_on_errors ) {
             // Use the throwing wrapper for callers that require fail-fast
@@ -1233,6 +1259,8 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
 
             if( report_errors ) {
                 if( r == SQL_ERROR ) {
+                    // Still drain on destruction, but publish outputs only after explicit completion.
+                    stmt->result_traversal_failed = true;
                     // In opt-in continuation mode we surface diagnostics and
                     // keep rowset navigation alive. Depending on server/session
                     // state, SQL_ERROR can represent either a recoverable
@@ -1306,6 +1334,10 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
         // we must NOT cancel because the handle is still valid and the
         // batch remains navigable after a mid-batch statement failure.
         if( throw_on_errors ) {
+            // Conversion can fail after SQL_NO_DATA without invalidating the other outputs.
+            if (r != SQL_NO_DATA) {
+                stmt->result_traversal_failed = true;
+            }
             SQLCancel( stmt->handle() );
         }
         throw e;
@@ -4272,7 +4304,7 @@ void sqlsrv_params_container::clean_up_param_data(_In_opt_ bool only_input/* = f
 // while being processed). This function updates the lengths of output parameter strings from the strlen_or_indptr
 // argument passed to SQLBindParameter. It also converts output strings from UTF-16 to UTF-8 if necessary.
 // If a NULL was returned by SQL Server to any output parameter, set the parameter to NULL as well
-void sqlsrv_params_container::finalize_output_parameters()
+void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_errors)
 {
     output_discard_scope scope;
     std::map<SQLUSMALLINT, sqlsrv_param*>::iterator it;
@@ -4282,9 +4314,17 @@ void sqlsrv_params_container::finalize_output_parameters()
             if (ptr->output_unchanged_since_delivery()) {
                 continue;
             }
-            ptr->finalize_output_value();
-            ptr->output_finalized = true;
-            ptr->record_delivered_output();
+            try {
+                ptr->finalize_output_value();
+                ptr->output_finalized = true;
+                ptr->record_delivered_output();
+            }
+            catch (core::CoreException&) {
+                if (throw_on_errors) {
+                    throw;
+                }
+                LOG(SEV_ERROR, "Failed to finalize output parameter %1!u! during statement destruction.", it->first + 1);
+            }
         }
     }
 }

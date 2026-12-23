@@ -1662,7 +1662,7 @@ struct sqlsrv_params_container
     }
 
     void clean_up_param_data(_In_opt_ bool only_input = false);
-    void finalize_output_parameters();
+    void finalize_output_parameters(_In_ bool throw_on_errors = true);
     void release_output_references();
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);
@@ -1763,6 +1763,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     void release_bound_handle();
     virtual SQLHANDLE handle(void) const;
     virtual void new_result_set( void );
+    void drain_results_on_destruction();
 
     // free sensitivity classification metadata
     void clean_up_sensitivity_metadata();
@@ -1780,6 +1781,8 @@ struct sqlsrv_stmt : public sqlsrv_context {
 
     bool executed;                        // Whether the statement has been executed yet (used for error messages)
     bool data_pending = false;
+    bool execution_cancelled = false;
+    bool result_traversal_failed = false;
     bool retired = false;
     bool binding_pass_active = false;
     sqlsrv_native_connection* binding_connection = nullptr;
@@ -1793,6 +1796,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     bool fetch_called;                    // Used by core_sqlsrv_get_field to return an informative error if fetch not yet called
     int last_field_index;                 // last field retrieved by core_sqlsrv_get_field
     bool past_next_result_end;            // core_sqlsrv_next_result sets this to true when the statement goes beyond the last results
+    bool in_dtor;                        // Destructor diagnostics must not raise a new PHP exception
     short column_count;                   // Number of columns in the current result set obtained from SQLNumResultCols
     long row_count;                       // Number of rows in the current result set obtained from SQLRowCount
     unsigned long query_timeout;          // maximum allowed statement execution time
