@@ -156,12 +156,26 @@ def first_run_summary(log):
     else:
         text = data.decode("utf-8-sig", errors="replace")
     # "Number of tests : <total> <executed>"; only the second count excludes skipped tests.
-    counts = re.findall(r"^Number of tests\s*:\s*\d+\s+(\d+)", text, re.M)
-    failed = re.findall(r"^Tests failed\s*:\s*(\d+)", text, re.M)
-    if not counts or not failed or "Time taken" not in text:
+    counts = list(re.finditer(r"^Number of tests\s*:\s*\d+\s+(\d+)", text, re.M))
+    failures = list(re.finditer(r"^Tests failed\s*:\s*(\d+)", text, re.M))
+    timings = list(re.finditer(r"^Time taken[ \t]*:[ \t]*\d+(?:\.\d+)?[ \t]+seconds[ \t]*\r?$", text, re.M))
+    summaries = [
+        (count, failure, timing)
+        for count in counts
+        for failure in failures if failure.start() > count.start()
+        for timing in timings if timing.start() > failure.start()
+    ]
+    if not summaries:
         return None
-    borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text, re.M)
-    return int(counts[-1]), int(failed[-1]), int(borked[-1]) if borked else 0
+    count, failure, timing = max(summaries, key=lambda summary: summary[2].start())
+    borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text[failure.end():timing.start()], re.M)
+    return int(count.group(1)), int(failure.group(1)), int(borked[-1]) if borked else 0
+
+
+def print_output_line(line):
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    printable = line.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(printable, end="", flush=True)
 
 
 def rerun(command, tests, timeout):
@@ -183,10 +197,10 @@ def rerun(command, tests, timeout):
     reported = set()
     try:
         for line in process.stdout:
-            print(line, end="", flush=True)
             match = PASS_LINE.match(line) or RETRY_PASS_LINE.match(line)
             if match:
                 reported.add(normalize(match.group("test")))
+            print_output_line(line)
         process.wait()
     finally:
         timer.cancel()

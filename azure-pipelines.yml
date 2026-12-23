@@ -1002,9 +1002,6 @@ jobs:
     clean: true
     fetchDepth: 1
 
-  - script: python test\tools\test_retry_failed_tests.py
-    displayName: 'Validate failed test retries'
-
   - powershell: |
       $ErrorActionPreference = 'Stop'
       Set-StrictMode -Version Latest
@@ -1030,6 +1027,9 @@ jobs:
     inputs:
       versionSpec: '3.x'
       architecture: 'x64'
+
+  - script: python test\tools\test_retry_failed_tests.py
+    displayName: 'Validate failed test retries'
 
   - powershell: |
       # Download and install PHP 8.5 to match the drivers we're building

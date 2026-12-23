@@ -44,6 +44,10 @@ for test in sys.argv[1:]:
         sys.stdout.flush()
         subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         sys.exit(0)
+    if content == "unicode":
+        sys.stdout.buffer.write(b"PASS Fake " + bytes([0x81]) + f" [{test}]\n".encode("ascii"))
+        sys.stdout.buffer.flush()
+        continue
     runs = int(content or 0) - 1
     phpt.write_text(str(runs))
     if runs <= 0:
@@ -55,7 +59,14 @@ for test in sys.argv[1:]:
 
 
 class RetryFailedTestsTests(unittest.TestCase):
-    def run_retry(self, passes_on, log_text=None, missing_diffs=(), **options):
+    class Cp1252Stream(io.StringIO):
+        encoding = "cp1252"
+
+        def write(self, text):
+            text.encode(self.encoding)
+            return super().write(text)
+
+    def run_retry(self, passes_on, log_text=None, missing_diffs=(), output_stream=None, **options):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fake_run_tests.py").write_text(FAKE_RUN_TESTS, encoding="utf-8")
@@ -68,7 +79,7 @@ class RetryFailedTestsTests(unittest.TestCase):
             if log_text is not None:
                 (root / "first.log").write_text(log_text, encoding="utf-8")
                 args.append("--log=first.log")
-            output = io.StringIO()
+            output = output_stream if output_stream is not None else io.StringIO()
             cwd = os.getcwd()
             os.chdir(root)
             try:
@@ -122,6 +133,9 @@ class RetryFailedTestsTests(unittest.TestCase):
                    "Tests failed    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n")
         cases = (
             ("FAIL Fake [flaky.phpt]\n", "first test run did not finish"),
+            ("FAIL Fake [flaky.phpt]\nTime taken      : 5 seconds\n"
+             "Number of tests :   10      9\nTests failed    :    1 ( 10.0%) --------\n",
+             "first test run did not finish"),
             ("Number of tests :    4      0\nTests failed    :    0 (  0.0%)\n"
              "Tests skipped   :    4\nTime taken      : 1 seconds\n",
              "every test was skipped"),
@@ -145,6 +159,14 @@ class RetryFailedTestsTests(unittest.TestCase):
         )
         self.assertEqual((code, calls, remaining), (1, [], []))
         self.assertIn("reports 1 failed test(s), but only 0 failure .diff file(s) exist", output)
+
+    def test_unencodable_pass_output_is_escaped_without_losing_pass(self):
+        output = self.Cp1252Stream()
+        code, text, calls, remaining = self.run_retry(
+            {"flaky": "unicode"}, output_stream=output
+        )
+        self.assertEqual((code, len(calls), remaining), (0, 1, []))
+        self.assertIn(r"\ufffd", text)
 
     def test_time_budget_stops_children_that_outlive_the_runner(self):
         started = time.monotonic()
