@@ -14,6 +14,7 @@ decide the outcome.
 """
 
 import argparse
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -40,10 +41,95 @@ def normalize(test):
     return os.path.normcase(os.path.normpath(test))
 
 
-def stop(process):
+def create_windows_job():
+    from ctypes import wintypes
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+        )]
+
+    class BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimitInformation),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    information = ExtendedLimitInformation()
+    information.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(information), ctypes.sizeof(information)):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel32.CloseHandle(job)
+        raise error
+    return kernel32, job
+
+
+def start_windows_job(command):
+    kernel32, job = create_windows_job()
+    process = None
+    launcher = "import subprocess,sys; sys.stdin.readline(); sys.exit(subprocess.call(sys.argv[1:]))"
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-c", launcher] + command,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace",
+        )
+        if not kernel32.AssignProcessToJobObject(job, process._handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        process.stdin.write("\n")
+        process.stdin.close()
+        return process, kernel32, job
+    except Exception:
+        if process is not None:
+            if not kernel32.TerminateJobObject(job, 1):
+                process.kill()
+            process.wait()
+        kernel32.CloseHandle(job)
+        raise
+
+
+def stop(process, job=None, kernel32=None):
     """Stop run-tests.php and the PHP processes it started."""
     if os.name == "nt":
-        if process.poll() is None:
+        if job is not None:
+            if not kernel32.TerminateJobObject(job, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        elif process.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
         return
     # Signal the group even if run-tests.php already exited: a child can still hold stdout open.
@@ -71,13 +157,17 @@ def first_run_summary(log):
 
 def rerun(command, tests, timeout):
     """Run the tests, stream the output and return (tests reported as passed, timed out)."""
-    process = subprocess.Popen(command + tests, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, errors="replace", start_new_session=os.name != "nt")
+    kernel32 = job = None
+    if os.name == "nt":
+        process, kernel32, job = start_windows_job(command + tests)
+    else:
+        process = subprocess.Popen(command + tests, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors="replace", start_new_session=True)
     expired = threading.Event()
 
     def on_timeout():
         expired.set()
-        stop(process)
+        stop(process, job, kernel32)
 
     timer = threading.Timer(timeout, on_timeout)
     timer.start()
@@ -92,6 +182,8 @@ def rerun(command, tests, timeout):
     finally:
         timer.cancel()
         process.stdout.close()
+        if job is not None:
+            kernel32.CloseHandle(job)
     passed = {test for test in tests
               if any(path == normalize(test) or path.endswith(os.sep + normalize(test)) for path in reported)}
     return passed, expired.is_set()

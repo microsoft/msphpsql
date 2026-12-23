@@ -133,7 +133,6 @@ class RetryFailedTestsTests(unittest.TestCase):
         code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=summary)
         self.assertEqual((code, len(calls), remaining), (0, 1, []))
 
-    @unittest.skipIf(os.name == "nt", "process groups are POSIX-only")
     def test_time_budget_stops_children_that_outlive_the_runner(self):
         started = time.monotonic()
         code, output, calls, remaining = self.run_retry({"orphan": "orphan"}, time_budget=2)
