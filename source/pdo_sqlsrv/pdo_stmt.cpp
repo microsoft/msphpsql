@@ -375,6 +375,7 @@ pdo_sqlsrv_stmt::~pdo_sqlsrv_stmt( void )
 // Returns 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_close_cursor( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -494,13 +495,16 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
         driver_stmt->placeholders = NULL;
     }
 
+    pdo_sqlsrv_untrack_direct_query( driver_stmt );
+
     // Consume all pending result sets before freeing the statement handle.
     // When MARS is enabled, freeing a statement with unconsumed results causes
     // the ODBC driver to cancel the batch execution, which can roll back
     // uncommitted implicit transactions, leading to silent data loss.
     // This can occur when triggers, SET STATISTICS, or SET NOCOUNT OFF
     // generate additional result sets beyond the primary result.
-    if (driver_stmt->executed && !driver_stmt->past_next_result_end) {
+    if (driver_stmt->executed && !driver_stmt->past_next_result_end &&
+        !driver_stmt->retired && !driver_stmt->binding_connection->cleanup_failed) {
         close_active_stream(driver_stmt);
         SQLRETURN r = SQL_SUCCESS;
         while (r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO) {
@@ -518,6 +522,186 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
     return 1;
 }
 
+namespace {
+
+void free_marker_name( _Inout_ zval* el )
+{
+    zend_string_release( static_cast<zend_string*>( Z_PTR_P( el )));
+}
+
+// A direct query's named markers located again under a new query encoding, ready to replace the current state.
+struct direct_query_remap {
+    pdo_stmt_t* stmt;
+    bool system_encoding;
+    std::string rewritten;
+    std::vector<std::string> names;
+    std::vector<std::pair<pdo_bound_param_data*, zend_long>> positions;
+    std::map<SQLUSMALLINT, pdo_sqlsrv_param_metadata> metadata;
+};
+
+// Direct queries convert their text with the query encoding in effect at execution, while PDO maps named
+// markers to positions at prepare. Returns false if the encoding has not changed how the markers lex.
+// Validates the new locations without changing anything, reporting errors on ctx.
+bool plan_direct_query_remap( _In_ pdo_stmt_t* stmt, _Inout_ sqlsrv_context& ctx, _Inout_ direct_query_remap& remap )
+{
+    pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
+    if ( !driver_stmt->direct_query || stmt->supports_placeholders == PDO_PLACEHOLDER_NONE ) {
+        return false;
+    }
+    remap.stmt = stmt;
+    remap.system_encoding = pdo_sqlsrv_query_uses_system_encoding( driver_stmt );
+    if ( remap.system_encoding == driver_stmt->direct_query_system_encoding ) {
+        return false;
+    }
+
+    std::vector<std::string>& names = remap.names;
+    std::vector<size_t> offsets;
+    CHECK_CUSTOM_ERROR( !pdo_sqlsrv_rewrite_named_markers( stmt->query_string, remap.system_encoding, remap.rewritten, names, offsets ),
+                        ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+        throw core::CoreException();
+    }
+
+    // bindings and declarations made by number stay at their position, so the marker there must not change
+    std::vector<size_t> old_offsets;
+    {
+        std::string old_rewritten;
+        std::vector<std::string> old_names;
+        pdo_sqlsrv_rewrite_named_markers( stmt->query_string, driver_stmt->direct_query_system_encoding, old_rewritten, old_names, old_offsets );
+    }
+    auto same_marker = [&offsets, &old_offsets]( zend_long position ) {
+        size_t index = static_cast<size_t>( position );
+        return position < 0 || index >= old_offsets.size() || ( index < offsets.size() && offsets[index] == old_offsets[index] );
+    };
+
+    // every bound name must still be a marker
+    if ( stmt->bound_params != NULL ) {
+        zval* entry;
+        ZEND_HASH_FOREACH_VAL( stmt->bound_params, entry ) {
+            pdo_bound_param_data* param = static_cast<pdo_bound_param_data*>( Z_PTR_P( entry ));
+            if ( param->name == NULL ) {
+                CHECK_CUSTOM_ERROR( !same_marker( param->paramno ), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                    throw core::CoreException();
+                }
+                continue;
+            }
+            auto found = std::find_if( names.begin(), names.end(), [param]( const std::string& name ) {
+                return name.size() == ZSTR_LEN( param->name ) && memcmp( name.data(), ZSTR_VAL( param->name ), name.size() ) == 0;
+            });
+            CHECK_CUSTOM_ERROR( found == names.end(), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                throw core::CoreException();
+            }
+            remap.positions.emplace_back( param, static_cast<zend_long>( found - names.begin() ));
+        } ZEND_HASH_FOREACH_END();
+    }
+
+    // parameter metadata is keyed by the position of the marker it was declared for; positional queries have no
+    // name map and their declarations must keep their marker, while named declarations move with their names
+    if ( stmt->bound_param_map == NULL && names.empty() ) {
+        for ( const auto& item : driver_stmt->parameter_metadata ) {
+            CHECK_CUSTOM_ERROR( !same_marker( item.first ), ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+                throw core::CoreException();
+            }
+        }
+        remap.metadata = driver_stmt->parameter_metadata;
+    }
+    else for ( const auto& item : driver_stmt->parameter_metadata ) {
+        zend_string* old_name = stmt->bound_param_map == NULL ? NULL :
+            static_cast<zend_string*>( zend_hash_index_find_ptr( stmt->bound_param_map, item.first ));
+        std::string declared = old_name == NULL ? std::string() : std::string( ZSTR_VAL( old_name ), ZSTR_LEN( old_name ));
+        CHECK_CUSTOM_ERROR( old_name == NULL || std::count( names.begin(), names.end(), declared ) != 1,
+                            ctx, PDO_SQLSRV_ERROR_PARAM_PARSE ) {
+            throw core::CoreException();
+        }
+        auto found = std::find( names.begin(), names.end(), declared );
+        remap.metadata.emplace( static_cast<SQLUSMALLINT>( found - names.begin() ), item.second );
+    }
+    return true;
+}
+
+// Replaces PDO's name map, the bound positions, the parameter metadata and the query text together.
+void commit_direct_query_remap( _Inout_ direct_query_remap& remap )
+{
+    pdo_stmt_t* stmt = remap.stmt;
+    pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
+    HashTable* map = NULL;
+    if ( !remap.names.empty() ) {
+        ALLOC_HASHTABLE( map );
+        zend_hash_init( map, 13, NULL, free_marker_name, 0 );
+        for ( size_t i = 0; i < remap.names.size(); ++i ) {
+            zend_hash_index_update_ptr( map, i, zend_string_init( remap.names[i].data(), remap.names[i].size(), 0 ));
+        }
+    }
+    const char* sql = remap.names.empty() ? ZSTR_VAL( stmt->query_string ) : remap.rewritten.data();
+    size_t sql_len = remap.names.empty() ? ZSTR_LEN( stmt->query_string ) : remap.rewritten.size();
+
+    if ( stmt->bound_param_map != NULL ) {
+        zend_hash_destroy( stmt->bound_param_map );
+        FREE_HASHTABLE( stmt->bound_param_map );
+    }
+    stmt->bound_param_map = map;
+    for ( const auto& position : remap.positions ) {
+        position.first->paramno = position.second;
+    }
+    driver_stmt->parameter_metadata.swap( remap.metadata );
+    driver_stmt->parameter_sizes.clear();
+    efree( const_cast<char*>( driver_stmt->direct_query_subst_string ));
+    driver_stmt->direct_query_subst_string = estrndup( sql, sql_len );
+    driver_stmt->direct_query_subst_string_len = sql_len;
+    driver_stmt->direct_query_system_encoding = remap.system_encoding;
+}
+
+}
+
+void pdo_sqlsrv_sync_direct_query( _Inout_ pdo_stmt_t* stmt )
+{
+    direct_query_remap remap;
+    if ( plan_direct_query_remap( stmt, *static_cast<pdo_sqlsrv_stmt*>( stmt->driver_data ), remap )) {
+        commit_direct_query_remap( remap );
+    }
+}
+
+void pdo_sqlsrv_sync_connection_direct_queries( _Inout_ pdo_sqlsrv_dbh* dbh )
+{
+    // PDO resolves parameter names before any driver hook, so the statements must follow the change now;
+    // validate them all before changing any
+    std::vector<direct_query_remap> remaps;
+    for ( pdo_sqlsrv_stmt* driver_stmt = dbh->direct_queries; driver_stmt != NULL; driver_stmt = driver_stmt->next_direct_query ) {
+        remaps.emplace_back();
+        if ( !plan_direct_query_remap( static_cast<pdo_stmt_t*>( driver_stmt->driver() ), *dbh, remaps.back() )) {
+            remaps.pop_back();
+        }
+    }
+    for ( auto& remap : remaps ) {
+        commit_direct_query_remap( remap );
+    }
+}
+
+void pdo_sqlsrv_track_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt )
+{
+    pdo_sqlsrv_dbh* dbh = static_cast<pdo_sqlsrv_dbh*>( driver_stmt->conn );
+    driver_stmt->prev_direct_query = NULL;
+    driver_stmt->next_direct_query = dbh->direct_queries;
+    if ( dbh->direct_queries != NULL ) {
+        dbh->direct_queries->prev_direct_query = driver_stmt;
+    }
+    dbh->direct_queries = driver_stmt;
+}
+
+void pdo_sqlsrv_untrack_direct_query( _Inout_ pdo_sqlsrv_stmt* driver_stmt )
+{
+    pdo_sqlsrv_dbh* dbh = static_cast<pdo_sqlsrv_dbh*>( driver_stmt->conn );
+    if ( driver_stmt->prev_direct_query != NULL ) {
+        driver_stmt->prev_direct_query->next_direct_query = driver_stmt->next_direct_query;
+    }
+    else if ( dbh->direct_queries == driver_stmt ) {
+        dbh->direct_queries = driver_stmt->next_direct_query;
+    }
+    if ( driver_stmt->next_direct_query != NULL ) {
+        driver_stmt->next_direct_query->prev_direct_query = driver_stmt->prev_direct_query;
+    }
+    driver_stmt->prev_direct_query = NULL;
+    driver_stmt->next_direct_query = NULL;
+}
 // pdo_sqlsrv_stmt_execute
 // Maps to PDOStatement::Execute. Executes the prepared statement.
 // Parameters:
@@ -526,6 +710,7 @@ int pdo_sqlsrv_stmt_dtor( _Inout_ pdo_stmt_t *stmt )
 // 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_execute( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -534,6 +719,9 @@ int pdo_sqlsrv_stmt_execute( _Inout_ pdo_stmt_t *stmt )
 
         pdo_sqlsrv_stmt* driver_stmt = reinterpret_cast<pdo_sqlsrv_stmt*>( stmt->driver_data );
         SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_execute: driver_data object was null" );
+
+        // the connection encoding may have changed since prepare
+        pdo_sqlsrv_sync_direct_query( stmt );
 
         if (!driver_stmt->parameter_metadata.empty()) {
             size_t matched = 0;
@@ -998,8 +1186,18 @@ int pdo_sqlsrv_stmt_set_attr( _Inout_ pdo_stmt_t *stmt, _In_ zend_long attr, _In
                 break;
 
             case SQLSRV_ATTR_ENCODING:
+            {
+                SQLSRV_ENCODING previous = driver_stmt->encoding();
                 set_stmt_encoding( driver_stmt, val );
+                try {
+                    pdo_sqlsrv_sync_direct_query( stmt );
+                }
+                catch( core::CoreException& ) {
+                    driver_stmt->set_encoding( previous );
+                    throw;
+                }
                 break;
+            }
 
             case PDO_ATTR_CURSOR:
                 THROW_PDO_ERROR( driver_stmt, PDO_SQLSRV_ERROR_CURSOR_ATTR_AT_PREPARE_ONLY );
@@ -1197,6 +1395,7 @@ int pdo_sqlsrv_stmt_get_col_meta( _Inout_ pdo_stmt_t *stmt, _In_ zend_long colno
 
         sqlsrv_stmt* driver_stmt = static_cast<sqlsrv_stmt*>( stmt->driver_data );
         SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_get_col_meta: stmt->driver_data was null");
+        driver_stmt->handle();
 
         // Based on PDOStatement::getColumnMeta API, this should return FALSE
         // if the requested column does not exist in the result set, or if
@@ -1296,6 +1495,7 @@ int pdo_sqlsrv_stmt_get_col_meta( _Inout_ pdo_stmt_t *stmt, _In_ zend_long colno
 // 0 for failure, 1 for success.
 int pdo_sqlsrv_stmt_next_rowset( _Inout_ pdo_stmt_t *stmt )
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
     PDO_VALIDATE_STMT;
     PDO_LOG_STMT_ENTRY;
@@ -1364,6 +1564,7 @@ int pdo_sqlsrv_stmt_next_rowset( _Inout_ pdo_stmt_t *stmt )
 int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                                _Inout_ struct pdo_bound_param_data *param, _In_ enum pdo_param_event event_type)
 {
+    output_discard_scope discard_scope;
     PDO_RESET_STMT_ERROR;
 
     try {
@@ -1394,6 +1595,20 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                 }
                 break;
             case PDO_PARAM_EVT_FREE:
+                // Output adapters own their reference, not the address of this PDO record.
+                if (stmt->driver_data != nullptr) {
+                    pdo_sqlsrv_stmt* freed_stmt = static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
+                    freed_stmt->binding_pass_active = false;
+                    // A replaced binding must not write a late result into the user's variable
+                    // (e.g. when the previous execution is drained by the next execute()).
+                    if (param->is_param && param->paramno >= 0) {
+                        sqlsrv_param_inout* replaced = dynamic_cast<sqlsrv_param_inout*>(
+                            freed_stmt->params_container.find_param(static_cast<SQLUSMALLINT>(param->paramno), false));
+                        if (replaced != nullptr) {
+                            replaced->release_output_reference();
+                        }
+                    }
+                }
                 break;
             // bind the parameter in the core layer
             case PDO_PARAM_EVT_EXEC_PRE:
@@ -1408,6 +1623,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
 
                     pdo_sqlsrv_stmt* driver_stmt = static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data);
                     SQLSRV_ASSERT( driver_stmt != NULL, "pdo_sqlsrv_stmt_param_hook: driver_data object was null" );
+
+                    // parameters are bound before execution, so their positions must already match the query text
+                    pdo_sqlsrv_sync_direct_query( stmt );
 
                     // prepare for binding parameters by flushing anything remaining in the result set
                     if( driver_stmt->executed && !driver_stmt->past_next_result_end ) {
@@ -1635,6 +1853,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
     }
     catch( core::CoreException& ) {
 
+        if (stmt->driver_data != nullptr) {
+            static_cast<pdo_sqlsrv_stmt*>(stmt->driver_data)->binding_pass_active = false;
+        }
         return 0;
     }
     catch( ... ) {

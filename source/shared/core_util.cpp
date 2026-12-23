@@ -285,7 +285,8 @@ void convert_datetime_string_to_zval(_Inout_ sqlsrv_stmt* stmt, _In_opt_ char* i
 
 bool core_sqlsrv_get_odbc_error( _Inout_ sqlsrv_context& ctx, _In_ SQLSMALLINT record_number, _Inout_ sqlsrv_error_auto_ptr& error, _In_ logging_severity severity, _In_opt_ bool check_warning /* = false */)
 {
-    SQLHANDLE h = ctx.handle();
+    // Diagnostics must remain available when an operation guard rejects this context.
+    SQLHANDLE h = ctx.sqlsrv_context::handle();
     SQLSMALLINT h_type = ctx.handle_type();
 
     if( h == NULL ) {

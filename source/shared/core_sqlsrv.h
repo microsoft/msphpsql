@@ -975,7 +975,7 @@ class sqlsrv_context {
     // provide these convenience operators for using them interchangeably
     operator SQLHANDLE ( void ) const
     {
-        return handle_;
+        return handle();
     }
 
     error_callback error_handler( void ) const
@@ -983,7 +983,7 @@ class sqlsrv_context {
         return err_;
     }
 
-    SQLHANDLE handle( void ) const
+    virtual SQLHANDLE handle( void ) const
     {
         return handle_;
     }
@@ -1018,6 +1018,13 @@ class sqlsrv_context {
         }
         handle_ = SQL_NULL_HANDLE;
         return result;
+    }
+
+    SQLHANDLE detach_handle()
+    {
+        SQLHANDLE handle = handle_;
+        handle_ = SQL_NULL_HANDLE;
+        return handle;
     }
 
     bool valid( void )
@@ -1143,6 +1150,8 @@ struct col_encryption_option {
 
 // *** connection resource structure ***
 // this is the resource structure returned when a connection is made.
+#include "core_bindings.h"
+
 struct sqlsrv_conn : public sqlsrv_context {
 
     // instance variables
@@ -1156,6 +1165,10 @@ struct sqlsrv_conn : public sqlsrv_context {
     bool token_connected;
     ACCESSTOKEN* azure_ad_access_token;
     sqlsrv_token_cache_entry* token_cache_entry;
+    SQLHANDLE environment = SQL_NULL_HANDLE;
+    sqlsrv_native_connection* native_bindings = nullptr;
+
+    virtual SQLHANDLE handle(void) const;
 
     // initialize with default values
     sqlsrv_conn( _In_ SQLHANDLE h, _In_ error_callback e, _In_opt_ void* drv, _In_ SQLSRV_ENCODING encoding ) :
@@ -1486,6 +1499,9 @@ struct sqlsrv_param
     std::size_t     num_bytes_read; // 0 by default - number of bytes processed so far (for an empty PHP stream, an empty string is sent to the server)
     php_stream*     param_stream;   // NULL by default - used to send stream data from an input parameter to the server
     bool            declaration_overridden = false;
+    size_t          buffer_capacity = 0;
+    sqlsrv_native_binding* binding = nullptr;
+    sqlsrv_stmt*     binding_stmt = nullptr;
 
     sqlsrv_param(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type, _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits) :
         c_data_type(0), buffer(NULL), buffer_length(0), strlen_or_indptr(0), param_pos(param_num), direction(dir), encoding(enc), sql_data_type(sql_type),
@@ -1517,6 +1533,8 @@ struct sqlsrv_param
     virtual void process_object_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
 
     virtual void bind_param(_Inout_ sqlsrv_stmt* stmt);
+    virtual void detach_binding();
+    void update_binding(_Inout_ sqlsrv_stmt* stmt);
 
     // The following methods are used to supply data to the server via SQLPutData
     virtual void init_data_from_zval(_Inout_ sqlsrv_stmt* stmt);
@@ -1529,16 +1547,25 @@ struct sqlsrv_param_inout : public sqlsrv_param
     SQLSRV_PHPTYPE  php_out_type;   // Used to convert output param when necessary
     bool            was_bool;       // false by default - the original parameter was a boolean zval
     sqlsrv_stmt*    stmt;           // NULL by default - points to the statement object mainly for error processing
+    zval           output_reference;
+    bool           output_finalized; // The PHP value already holds the converted output, so raw buffers must not overwrite it
+    std::vector<unsigned char> delivered_bytes; // Native buffer as it was when the output was last delivered
+    SQLLEN         delivered_indicator;
 
     sqlsrv_param_inout(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type,
                        _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, SQLSRV_PHPTYPE php_out_type) :
         sqlsrv_param(param_num, dir, enc, sql_type, col_size, dec_digits),
-        php_out_type(php_out_type), was_bool(false), stmt(NULL)
+        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false), delivered_indicator(0)
     {
+        ZVAL_UNDEF(&output_reference);
     }
 
-    virtual ~sqlsrv_param_inout() { param_ptr_z = NULL; }
-    virtual void release_data() { param_ptr_z = NULL; }
+    virtual ~sqlsrv_param_inout() { release_data(); }
+    virtual void release_data();
+    void preserve_output_buffer();
+    // True when the native output is the same as what was already delivered, so it must not be written again
+    bool output_unchanged_since_delivery() const;
+    void record_delivered_output();
 
     virtual bool prepare_param(_In_ zval* param_ref, _Inout_ zval* param_z);
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
@@ -1547,6 +1574,8 @@ struct sqlsrv_param_inout : public sqlsrv_param
     // Called when the output parameter is ready to be finalized, using the value stored in param_ptr_z
     void finalize_output_value();
 
+    // Drops the retained PHP reference once all results are consumed so it cannot keep a cycle alive
+    void release_output_reference();
     // Resize the output string buffer based on its properties and whether it is a numeric type
     void resize_output_string_buffer(_Inout_ zval* param_z, _In_ bool is_numeric_type);
 
@@ -1576,6 +1605,7 @@ struct sqlsrv_param_tvp : public sqlsrv_param
     virtual ~sqlsrv_param_tvp() { sqlsrv_param_tvp::release_data(); }
     virtual void release_data();
     virtual void bind_param(_Inout_ sqlsrv_stmt* stmt);
+    virtual void detach_binding();
     virtual void process_param(_Inout_ sqlsrv_stmt* stmt, _Inout_ zval* param_z);
 
     // The following methods are used to supply data to the server post execution
@@ -1603,6 +1633,7 @@ struct sqlsrv_params_container
     std::map<SQLUSMALLINT, sqlsrv_param*>     output_params;        // map of pointers to the output / inout params with their ordinal positions as keys
 
     sqlsrv_param*                   current_param;                  // Null by default - points to a sqlsrv_param object used for sending stream data
+    bool                            advance_param = true;
 
     sqlsrv_params_container() { current_param = NULL; }
     ~sqlsrv_params_container() { params_meta_ae.clear(); clean_up_param_data(); }
@@ -1632,15 +1663,13 @@ struct sqlsrv_params_container
 
     void clean_up_param_data(_In_opt_ bool only_input = false);
     void finalize_output_parameters();
-
+    void release_output_references();
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);
     bool send_next_packet(_Inout_ sqlsrv_stmt* stmt);
     void send_all_packets(_Inout_ sqlsrv_stmt* stmt)
     {
-        while (get_next_parameter(stmt)) {
-            while (current_param->send_data_packet(stmt)) {}
-        }
+        while (send_next_packet(stmt)) {}
     }
 };
 
@@ -1725,6 +1754,14 @@ struct field_meta_data;
 struct sqlsrv_stmt : public sqlsrv_context {
 
     void free_param_data( void );
+    void begin_binding_pass();
+    void clear_bindings();
+    void reset_bindings();
+    void abort_execution(bool preserve_output = false, bool cancel_native = true);
+    void retire();
+    SQLRETURN release_native_handle();
+    void release_bound_handle();
+    virtual SQLHANDLE handle(void) const;
     virtual void new_result_set( void );
 
     // free sensitivity classification metadata
@@ -1742,6 +1779,13 @@ struct sqlsrv_stmt : public sqlsrv_context {
     sqlsrv_conn*   conn;                  // Connection that created this statement
 
     bool executed;                        // Whether the statement has been executed yet (used for error messages)
+    bool data_pending = false;
+    bool retired = false;
+    bool binding_pass_active = false;
+    sqlsrv_native_connection* binding_connection = nullptr;
+    sqlsrv_native_statement* native_bindings = nullptr;
+    std::map<sqlsrv_native_binding*, sqlsrv_param*> binding_parameters;
+    bool has_tvp_bindings = false;        // Whether the statement has bound a TVP
     bool past_fetch_end;                  // Core_sqlsrv_fetch sets this field when the statement goes beyond the last row
     sqlsrv_result_set* current_results;   // Current result set
     SQLULEN cursor_type;                  // Type of cursor for the current result set
@@ -1828,6 +1872,24 @@ const size_t SQLSRV_CURSOR_BUFFERED = 0xfffffffeUL; // arbitrary number that doe
 
 // factory to create a statement
 typedef sqlsrv_stmt* (*driver_stmt_factory)( sqlsrv_conn* conn, SQLHANDLE h, error_callback e, void* drv );
+
+// Output values replaced while finalizing are destroyed only when the outermost scope ends, so a PHP
+// destructor cannot free a statement that an API function is still using. Declare one at the top of
+// every API function that can execute a statement, advance results or send stream data.
+struct output_discard_scope {
+    output_discard_scope();
+    ~output_discard_scope();
+    output_discard_scope(const output_discard_scope&) = delete;
+    output_discard_scope& operator=(const output_discard_scope&) = delete;
+};
+
+// Clears deferred-output state at request boundaries (Zend bailouts bypass the scope destructor).
+void reset_output_discard_state();
+
+// Lets an extension keep its own diagnostic lists intact while deferred output destructors run.
+// detach=true moves the lists into saved[2]; detach=false discards new lists and moves saved[2] back.
+typedef void (*output_discard_diag_hook)(zval* saved, bool detach);
+void set_output_discard_diag_hook(output_discard_diag_hook hook);
 
 // *** statement functions ***
 sqlsrv_stmt* core_sqlsrv_create_stmt( _Inout_ sqlsrv_conn* conn, _In_ driver_stmt_factory stmt_factory, _In_opt_ HashTable* options_ht,
@@ -2102,6 +2164,9 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_TVP_INPUT_PARAM_ONLY,
     SQLSRV_ERROR_ODBC_DIAGNOSTICS_UNAVAILABLE,
     SQLSRV_ERROR_STRING_DECLARATION_UNSUPPORTED,
+    SQLSRV_ERROR_INVALID_PARAMETER_BUFFER,
+    SQLSRV_ERROR_STATEMENT_RETIRED,
+    SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
 
     // Driver specific error codes starts from here.
     SQLSRV_ERROR_DRIVER_SPECIFIC = 1000,

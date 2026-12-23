@@ -220,6 +220,9 @@ PHP_RINIT_FUNCTION(pdo_sqlsrv)
     ZEND_TSRMLS_CACHE_UPDATE();
 #endif
 
+    // a fatal error in a previous request may have skipped the scope's destructor
+    pdo_sqlsrv_reset_sql_scan_scope();
+
 #ifndef _WIN32
     // if necessary, set locale from the environment for ODBC, which MUST be done before any connection
     int set_locale = PDO_SQLSRV_G(set_locale_info);
@@ -236,6 +239,7 @@ PHP_RINIT_FUNCTION(pdo_sqlsrv)
     }
 #endif
 
+    reset_output_discard_state();
     PDO_LOG_NOTICE("pdo_sqlsrv: entering rinit");
  
     return SUCCESS;
@@ -250,6 +254,7 @@ PHP_RSHUTDOWN_FUNCTION(pdo_sqlsrv)
     SQLSRV_UNUSED( module_number );
     SQLSRV_UNUSED( type );
 
+    reset_output_discard_state();
     PDO_LOG_NOTICE("pdo_sqlsrv: entering rshutdown");
 
     return SUCCESS;

@@ -622,6 +622,9 @@ jobs:
   #########################################
   # Process and Publish Results
   #########################################
+  - script: python3 test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
+
   - script: |
       echo "Processing test results..."
       
@@ -940,6 +943,9 @@ jobs:
     displayName: 'Collect code coverage'
     condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
+  - script: python test/tools/test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
+
   - script: |
       docker logs -t $(host)
       cd $(Build.SourcesDirectory)/test/functional/
@@ -1256,6 +1262,20 @@ jobs:
       python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py --log ..\sqlsrv.log -- php run-tests.php --no-color --show-diff
     displayName: 'Run sqlsrv functional tests'
 
+  - powershell: |
+      $env:MSSQL_SERVER = '(localdb)\MSSQLLocalDB'
+      $env:MSSQL_USER = '$(sqlUser)'
+      $env:MSSQL_PASSWORD = '$(pwd)'
+      $env:MSSQL_DATABASE_NAME = '$(sqlsrv_db)'
+      $env:PHPT_EXEC = 'true'
+      & .\test\tools\diagnose_tvp_crash.ps1 `
+        -PhpPath 'C:\tools\php\php.exe' `
+        -TestDirectory '$(Build.SourcesDirectory)\test\functional\sqlsrv' `
+        -WorkDirectory '$(Agent.TempDirectory)\tvp1703-diagnostics'
+    displayName: 'Diagnose empty TVP native crash if present'
+    condition: succeededOrFailed()
+    timeoutInMinutes: 10
+
   - script: |
       set PATH=C:\Program Files\OpenCppCoverage;%PATH%
       cd $(Build.SourcesDirectory)\test\functional\pdo_sqlsrv
@@ -1268,6 +1288,9 @@ jobs:
       python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py --log ..\pdo_sqlsrv.log -- php run-tests.php --no-color --show-diff
     displayName: 'Run pdo_sqlsrv functional tests'
     condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
+
+  - script: python test\tools\test_phpt_output.py
+    displayName: 'Validate PHPT result conversion'
 
   - script: |
       cd $(Build.SourcesDirectory)\test\functional\
