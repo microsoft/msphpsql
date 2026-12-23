@@ -117,6 +117,46 @@ foreach (['drain', 'completion', 'reexecute'] as $mode) {
     echo $mode === 'reexecute' ? "reexecute after failure: PASS\n" : "failed $mode: PASS\n";
 }
 $conn = null;
+
+$conn = connect();
+$conn->setAttribute(PDO::SQLSRV_ATTR_BATCH_ERROR_CONTINUE, true);
+$conn->exec('CREATE TABLE #output_continue_effects (n int)');
+$proc = getTempProcName('output_continue');
+$conn->exec("CREATE PROCEDURE $proc @s nvarchar(50) OUTPUT AS
+    SET NOCOUNT ON; SET XACT_ABORT OFF;
+    SELECT 1 AS marker;
+    RAISERROR('Output traversal failed', 16, 1);
+    SET @s = N'Final'; SELECT 2 AS marker;
+    INSERT INTO #output_continue_effects VALUES (1);");
+$completedBatches = 0;
+foreach (['destroy', 'complete', 'close'] as $mode) {
+    $out = '';
+    $stmt = $conn->prepare("{CALL $proc(?)}");
+    $stmt->bindParam(1, $out, PDO::PARAM_STR, 50, PDO::SQLSRV_ENCODING_UTF8);
+    $stmt->execute();
+    $stmt->nextRowset();
+    $errors = $stmt->errorInfo();
+    if (strpos($errors[2] ?? '', 'Output traversal failed') === false) {
+        throw new Exception('Continuation did not report the traversal error');
+    }
+    $out = 'Changed after error';
+    if ($mode === 'complete') {
+        while ($stmt->nextRowset()) {
+        }
+    } elseif ($mode === 'close') {
+        $stmt->closeCursor();
+    }
+    $stmt = null;
+    $expected = $mode === 'destroy' ? 'Changed after error' : 'Final';
+    if ($out !== $expected) {
+        throw new Exception("Incorrect output after continuation $mode");
+    }
+    if ((int)$conn->query('SELECT COUNT(*) FROM #output_continue_effects')->fetchColumn() !== ++$completedBatches) {
+        throw new Exception('Cleanup did not finish the pending batch');
+    }
+    echo "continue $mode: PASS\n";
+}
+$conn = null;
 ?>
 --EXPECT--
 close: PASS
@@ -127,3 +167,6 @@ reexecute: PASS
 failed drain: PASS
 failed completion: PASS
 reexecute after failure: PASS
+continue destroy: PASS
+continue complete: PASS
+continue close: PASS

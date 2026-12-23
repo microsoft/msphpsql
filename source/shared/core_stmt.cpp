@@ -163,7 +163,7 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
 void sqlsrv_stmt::drain_results_on_destruction()
 {
     in_dtor = true;
-    if (!executed || execution_cancelled || result_traversal_failed || past_next_result_end ||
+    if (!executed || execution_cancelled || past_next_result_end ||
         retired || binding_connection->cleanup_failed) {
         return;
     }
@@ -177,8 +177,8 @@ void sqlsrv_stmt::drain_results_on_destruction()
     }
     past_next_result_end = true;
 
-    // SQL_ERROR is not proof that output buffers contain complete values.
-    if (r == SQL_NO_DATA) {
+    // Neither SQL_ERROR nor a previously surfaced traversal error proves outputs are complete.
+    if (r == SQL_NO_DATA && !result_traversal_failed) {
         params_container.finalize_output_parameters(false);
         // Keep references until native teardown: an unchanged output may now hold a user destructor.
     }
@@ -1259,6 +1259,8 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
 
             if( report_errors ) {
                 if( r == SQL_ERROR ) {
+                    // Still drain on destruction, but publish outputs only after explicit completion.
+                    stmt->result_traversal_failed = true;
                     // In opt-in continuation mode we surface diagnostics and
                     // keep rowset navigation alive. Depending on server/session
                     // state, SQL_ERROR can represent either a recoverable

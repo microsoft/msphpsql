@@ -98,6 +98,63 @@ foreach (['drain', 'completion', 'reexecute'] as $mode) {
     echo $mode === 'reexecute' ? "reexecute after failure: PASS\n" : "failed $mode: PASS\n";
 }
 sqlsrv_close($conn);
+
+$conn = connect(['BatchErrorContinue' => true]);
+$stmt = sqlsrv_query($conn, 'CREATE TABLE #output_continue_effects (n int)');
+if ($stmt === false) {
+    die(print_r(sqlsrv_errors(), true));
+}
+sqlsrv_free_stmt($stmt);
+$proc = getTempProcName('output_continue');
+$stmt = sqlsrv_query($conn, "CREATE PROCEDURE $proc @s nvarchar(50) OUTPUT AS
+    SET NOCOUNT ON; SET XACT_ABORT OFF;
+    SELECT 1 AS marker;
+    RAISERROR('Output traversal failed', 16, 1);
+    SET @s = N'Final'; SELECT 2 AS marker;
+    INSERT INTO #output_continue_effects VALUES (1);");
+if ($stmt === false) {
+    die(print_r(sqlsrv_errors(), true));
+}
+sqlsrv_free_stmt($stmt);
+$completedBatches = 0;
+foreach (['free', 'destroy', 'complete'] as $mode) {
+    $out = '';
+    $stmt = sqlsrv_query($conn, "{CALL $proc(?)}", [
+        [&$out, SQLSRV_PARAM_OUT, SQLSRV_PHPTYPE_STRING('UTF-8'), SQLSRV_SQLTYPE_NVARCHAR(50)],
+    ]);
+    if ($stmt === false) {
+        die(print_r(sqlsrv_errors(), true));
+    }
+    sqlsrv_next_result($stmt);
+    $errors = sqlsrv_errors(SQLSRV_ERR_ERRORS);
+    if (!$errors || strpos($errors[0]['message'], 'Output traversal failed') === false) {
+        throw new Exception('Continuation did not report the traversal error');
+    }
+    $out = 'Changed after error';
+    if ($mode === 'complete') {
+        while (($next = sqlsrv_next_result($stmt)) === true) {
+        }
+        if ($next !== null || $out !== 'Final') {
+            throw new Exception('Explicit continuation did not finalize the output');
+        }
+    }
+    if ($mode === 'destroy') {
+        unset($stmt);
+    } else {
+        sqlsrv_free_stmt($stmt);
+    }
+    $expected = $mode === 'complete' ? 'Final' : 'Changed after error';
+    if ($out !== $expected) {
+        throw new Exception('Destruction after a surfaced error overwrote the output');
+    }
+    $check = sqlsrv_query($conn, 'SELECT COUNT(*) FROM #output_continue_effects');
+    if ($check === false || sqlsrv_fetch_array($check, SQLSRV_FETCH_NUMERIC)[0] !== ++$completedBatches) {
+        throw new Exception('Cleanup did not finish the pending batch');
+    }
+    sqlsrv_free_stmt($check);
+    echo "continue $mode: PASS\n";
+}
+sqlsrv_close($conn);
 ?>
 --EXPECT--
 free: PASS
@@ -106,3 +163,6 @@ complete: PASS
 failed drain: PASS
 failed completion: PASS
 reexecute after failure: PASS
+continue free: PASS
+continue destroy: PASS
+continue complete: PASS
