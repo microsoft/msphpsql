@@ -986,6 +986,7 @@ jobs:
     condition: always()
 
 - job: Windows
+  timeoutInMinutes: 90
   variables:
     phpVersion: 8.5
   pool:
@@ -1000,6 +1001,9 @@ jobs:
   - checkout: self
     clean: true
     fetchDepth: 1
+
+  - script: python test\tools\test_retry_failed_tests.py
+    displayName: 'Validate failed test retries'
 
   - powershell: |
       $ErrorActionPreference = 'Stop'

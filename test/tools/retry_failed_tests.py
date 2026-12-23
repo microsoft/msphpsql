@@ -149,7 +149,7 @@ def stop(process, job=None, kernel32=None):
 
 
 def first_run_summary(log):
-    """Return (executed, borked) from a complete run-tests.php summary in the log, or None."""
+    """Return (executed, failed, borked) from a complete run-tests.php summary, or None."""
     data = Path(log).read_bytes()
     if data.startswith(b"\xff\xfe"):
         text = data.decode("utf-16-le", errors="replace")
@@ -157,10 +157,11 @@ def first_run_summary(log):
         text = data.decode("utf-8-sig", errors="replace")
     # "Number of tests : <total> <executed>"; only the second count excludes skipped tests.
     counts = re.findall(r"^Number of tests\s*:\s*\d+\s+(\d+)", text, re.M)
-    if not counts or "Time taken" not in text:
+    failed = re.findall(r"^Tests failed\s*:\s*(\d+)", text, re.M)
+    if not counts or not failed or "Time taken" not in text:
         return None
     borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text, re.M)
-    return int(counts[-1]), int(borked[-1]) if borked else 0
+    return int(counts[-1]), int(failed[-1]), int(borked[-1]) if borked else 0
 
 
 def rerun(command, tests, timeout):
@@ -220,7 +221,7 @@ def main(argv=None):
         if summary is None:
             print(f"##[error]{args.log} has no complete run-tests.php summary; the first test run did not finish.")
             return 1
-        executed, borked = summary
+        executed, failed, borked = summary
         if executed == 0:
             print(f"##[error]{args.log} reports no executed tests; every test was skipped.")
             return 1
@@ -229,6 +230,9 @@ def main(argv=None):
             return 1
 
     initial = failed_tests(args.dir)
+    if args.log and len(initial) < failed:
+        print(f"##[error]{args.log} reports {failed} failed test(s), but only {len(initial)} failure .diff file(s) exist.")
+        return 1
     if not initial:
         print("No failed tests to retry.")
         return 0

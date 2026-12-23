@@ -55,13 +55,14 @@ for test in sys.argv[1:]:
 
 
 class RetryFailedTestsTests(unittest.TestCase):
-    def run_retry(self, passes_on, log_text=None, **options):
+    def run_retry(self, passes_on, log_text=None, missing_diffs=(), **options):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fake_run_tests.py").write_text(FAKE_RUN_TESTS, encoding="utf-8")
             for name, attempt in passes_on.items():
                 (root / f"{name}.phpt").write_text(str(attempt))
-                (root / f"{name}.diff").write_text("diff")
+                if name not in missing_diffs:
+                    (root / f"{name}.diff").write_text("diff")
             (root / "ok.phpt").write_text("0")
             args = [f"--{key.replace('_', '-')}={value}" for key, value in options.items()]
             if log_text is not None:
@@ -117,12 +118,15 @@ class RetryFailedTestsTests(unittest.TestCase):
         self.assertNotIn("passed on retry", output)
 
     def test_incomplete_first_run_fails_before_retrying(self):
-        summary = "FAIL Fake [flaky.phpt]\nNumber of tests :   10      9\nTime taken      : 5 seconds\n"
+        summary = ("FAIL Fake [flaky.phpt]\nNumber of tests :   10      9\n"
+                   "Tests failed    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n")
         cases = (
             ("FAIL Fake [flaky.phpt]\n", "first test run did not finish"),
-            ("Number of tests :    4      0\nTests skipped   :    4\nTime taken      : 1 seconds\n",
+            ("Number of tests :    4      0\nTests failed    :    0 (  0.0%)\n"
+             "Tests skipped   :    4\nTime taken      : 1 seconds\n",
              "every test was skipped"),
-            ("Number of tests :   10      9\nTests borked    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n",
+            ("Number of tests :   10      9\nTests failed    :    0 (  0.0%)\n"
+             "Tests borked    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n",
              "1 borked test"),
         )
         for log, message in cases:
@@ -132,6 +136,15 @@ class RetryFailedTestsTests(unittest.TestCase):
                 self.assertIn(message, output)
         code, output, calls, remaining = self.run_retry({"flaky": 1}, log_text=summary)
         self.assertEqual((code, len(calls), remaining), (0, 1, []))
+
+    def test_missing_failure_diff_fails_before_retrying(self):
+        summary = ("FAIL Fake [flaky.phpt]\nNumber of tests :   10      9\n"
+                   "Tests failed    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n")
+        code, output, calls, remaining = self.run_retry(
+            {"flaky": 1}, log_text=summary, missing_diffs=("flaky",)
+        )
+        self.assertEqual((code, calls, remaining), (1, [], []))
+        self.assertIn("reports 1 failed test(s), but only 0 failure .diff file(s) exist", output)
 
     def test_time_budget_stops_children_that_outlive_the_runner(self):
         started = time.monotonic()
