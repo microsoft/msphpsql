@@ -139,8 +139,8 @@ class RetryFailedTestsTests(unittest.TestCase):
             ("Number of tests :    4      0\nTests failed    :    0 (  0.0%)\n"
              "Tests skipped   :    4\nTime taken      : 1 seconds\n",
              "every test was skipped"),
-            ("Number of tests :   10      9\nTests failed    :    0 (  0.0%)\n"
-             "Tests borked    :    1 ( 10.0%) --------\nTime taken      : 5 seconds\n",
+            ("Number of tests :   10      9\nTests borked    :    1 ( 10.0%) --------\n"
+             "Tests failed    :    0 (  0.0%)\nTime taken      : 5 seconds\n",
              "1 borked test"),
         )
         for log, message in cases:

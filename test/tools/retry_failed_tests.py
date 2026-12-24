@@ -168,7 +168,7 @@ def first_run_summary(log):
     if not summaries:
         return None
     count, failure, timing = max(summaries, key=lambda summary: summary[2].start())
-    borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text[failure.end():timing.start()], re.M)
+    borked = re.findall(r"^Tests borked\s*:\s*(\d+)", text[count.end():timing.start()], re.M)
     return int(count.group(1)), int(failure.group(1)), int(borked[-1]) if borked else 0
 
 
