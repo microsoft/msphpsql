@@ -24,9 +24,9 @@ Thank you for taking the time to participate in the [sentiment survey](https://g
 [Coverage Codecov]: https://codecov.io/gh/microsoft/msphpsql/branch/dev/graph/badge.svg
 [codecov-site]: https://codecov.io/gh/microsoft/msphpsql
 
-### 1ES CI pilot
+### Public CI agent pools
 
-The public Azure pipeline uses its existing Microsoft-hosted images by default. To pilot `PHP-1ES-Public`, manually run the pipeline from a trusted branch and set `linux1ESImage` (for example, `AzurePipelines-ubuntu-22.04`) for the Linux and coverage jobs. Set `windows1ESImage` independently (for example, `AzurePipelines-Windows-Latest`) for the Windows job. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. Leaving either parameter at `microsoft-hosted` keeps those jobs on their original images. The macOS job stays on `macos-latest` until an approved public macOS image is available.
+The public Azure DevOps pipeline uses `PHP-1ES-Public` for PR, push, and manual runs of the Linux, Windows, and coverage jobs. Linux and coverage default to `AzurePipelines-ubuntu-22.04`; Windows defaults to `AzurePipelines-Windows-Latest`. Manual runs can select other available images in the same pool through `linux1ESImage` and `windows1ESImage`. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. The macOS job continues to use the Microsoft-hosted `macos-latest` image.
 
 ### macOS CI setup
 
