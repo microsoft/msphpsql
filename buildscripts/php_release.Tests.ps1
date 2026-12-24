@@ -10,11 +10,6 @@ $buildVersion = $buildVersion.Replace('$(phpVersion)', '8.5').Replace('$env:VERS
 
 # Evaluate only the assignments under test, never the provisioning steps.
 Describe 'Windows PHP release selection' {
-    It 'uses a hosted image with the VS17 compiler required by PHP' {
-        $windowsJob = [regex]::Match($pipeline, '(?s)- job: Windows\r?\n.*?\r?\n  steps:').Value
-        $windowsJob | Should Match "vmImage: 'windows-2022'"
-    }
-
     It 'selects <compiler> for supported PHP <version>' -TestCases @(
         @{ version = '8.4.27'; compiler = 'vs17' }
         @{ version = '8.5.12'; compiler = 'vs17' }

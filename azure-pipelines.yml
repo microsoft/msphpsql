@@ -3,13 +3,13 @@
 
 parameters:
 - name: linux1ESImage
-  displayName: '1ES image override for Linux and coverage (manual pilot)'
+  displayName: '1ES image for Linux and coverage'
   type: string
-  default: 'microsoft-hosted'
+  default: 'AzurePipelines-ubuntu-22.04'
 - name: windows1ESImage
-  displayName: '1ES image override for Windows (manual pilot)'
+  displayName: '1ES image for Windows'
   type: string
-  default: 'microsoft-hosted'
+  default: 'AzurePipelines-Windows-Latest'
 
 variables:
   server: 'localhost,1433'
@@ -688,12 +688,9 @@ jobs:
   variables:
     phpver: 8.5
   pool:
-    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
-      vmImage: 'ubuntu-24.04'
-    ${{ else }}:
-      name: PHP-1ES-Public
-      demands:
-      - ImageOverride -equals ${{ parameters.linux1ESImage }}
+    name: PHP-1ES-Public
+    demands:
+    - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -990,13 +987,9 @@ jobs:
   variables:
     phpVersion: 8.5
   pool:
-    ${{ if eq(parameters.windows1ESImage, 'microsoft-hosted') }}:
-      # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
-      vmImage: 'windows-2022'
-    ${{ else }}:
-      name: PHP-1ES-Public
-      demands:
-      - ImageOverride -equals ${{ parameters.windows1ESImage }}
+    name: PHP-1ES-Public
+    demands:
+    - ImageOverride -equals ${{ parameters.windows1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -1005,6 +998,16 @@ jobs:
   - powershell: |
       $ErrorActionPreference = 'Stop'
       Set-StrictMode -Version Latest
+      $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+      if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+          throw 'vswhere.exe is missing; the Windows agent must provide Visual Studio 2022 build tools.'
+      }
+      $vs17 = & $vswhere -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
+      if ($LASTEXITCODE -ne 0 -or -not $vs17) {
+          throw 'The Windows agent is missing the Visual Studio 2022 C++ tools required by the PHP vs17 SDK.'
+      }
+      Write-Host "Found Visual Studio 2022 C++ tools at $vs17"
+
       $moduleRoot = Join-Path $env:AGENT_TEMPDIRECTORY 'php-release-pester'
       New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
       Save-Module -Name Pester -RequiredVersion 4.10.1 -Repository PSGallery -Path $moduleRoot -Force
@@ -1351,12 +1354,9 @@ jobs:
     - Windows
   condition: succeededOrFailed()
   pool:
-    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
-      vmImage: 'ubuntu-24.04'
-    ${{ else }}:
-      name: PHP-1ES-Public
-      demands:
-      - ImageOverride -equals ${{ parameters.linux1ESImage }}
+    name: PHP-1ES-Public
+    demands:
+    - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     fetchDepth: 1
