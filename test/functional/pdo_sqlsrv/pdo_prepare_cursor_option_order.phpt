@@ -12,6 +12,12 @@ $options = [
     PDO::SQLSRV_ATTR_CURSOR_SCROLL_TYPE => PDO::SQLSRV_CURSOR_BUFFERED,
 ];
 
+$bufferedCursorTypes = [PDO::SQLSRV_CURSOR_BUFFERED];
+if (PHP_OS_FAMILY === 'Windows' && PHP_INT_SIZE === 8) {
+    // The statement attribute can report the unsigned form of the 32-bit cursor constant.
+    $bufferedCursorTypes[] = PDO::SQLSRV_CURSOR_BUFFERED & 0xffffffff;
+}
+
 foreach ([false, true] as $emulate) {
     $conn->setAttribute(PDO::ATTR_EMULATE_PREPARES, $emulate);
 
@@ -19,7 +25,7 @@ foreach ([false, true] as $emulate) {
         $stmt = $conn->prepare('SELECT 1', $cursorOptions);
         $stmt->execute();
 
-        if ($stmt->getAttribute(PDO::SQLSRV_ATTR_CURSOR_SCROLL_TYPE) !== PDO::SQLSRV_CURSOR_BUFFERED ||
+        if (!in_array($stmt->getAttribute(PDO::SQLSRV_ATTR_CURSOR_SCROLL_TYPE), $bufferedCursorTypes, true) ||
             $stmt->rowCount() !== 1 ||
             $stmt->fetch(PDO::FETCH_NUM, PDO::FETCH_ORI_FIRST) !== ['1']) {
             throw new RuntimeException('Expected a buffered cursor with one row');
