@@ -998,6 +998,16 @@ jobs:
   - powershell: |
       $ErrorActionPreference = 'Stop'
       Set-StrictMode -Version Latest
+      $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+      if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+          throw 'vswhere.exe is missing; the Windows agent must provide Visual Studio 2022 build tools.'
+      }
+      $vs17 = & $vswhere -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -latest -property installationPath
+      if ($LASTEXITCODE -ne 0 -or -not $vs17) {
+          throw 'The Windows agent is missing the Visual Studio 2022 C++ tools required by the PHP vs17 SDK.'
+      }
+      Write-Host "Found Visual Studio 2022 C++ tools at $vs17"
+
       $moduleRoot = Join-Path $env:AGENT_TEMPDIRECTORY 'php-release-pester'
       New-Item -ItemType Directory -Path $moduleRoot -Force | Out-Null
       Save-Module -Name Pester -RequiredVersion 4.10.1 -Repository PSGallery -Path $moduleRoot -Force

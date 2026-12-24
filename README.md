@@ -26,7 +26,7 @@ Thank you for taking the time to participate in the [sentiment survey](https://g
 
 ### Public CI agent pools
 
-The public Azure DevOps pipeline uses `PHP-1ES-Public` for PR, push, and manual runs of the Linux, Windows, and coverage jobs. Linux and coverage default to `AzurePipelines-ubuntu-22.04`; Windows defaults to `AzurePipelines-Windows-Latest`. Manual runs can select other available images in the same pool through `linux1ESImage` and `windows1ESImage`. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. The macOS job continues to use the Microsoft-hosted `macos-latest` image.
+The public Azure DevOps pipeline uses `PHP-1ES-Public` for PR, push, and manual runs of the Linux, Windows, and coverage jobs. Linux and coverage default to `AzurePipelines-ubuntu-22.04`; Windows defaults to `AzurePipelines-Windows-Latest`. Manual runs can select other available images in the same pool through `linux1ESImage` and `windows1ESImage`. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. The Windows job verifies that the selected agent has the Visual Studio 2022 C++ tools required by the PHP SDK. The macOS job continues to use the Microsoft-hosted `macos-latest` image.
 
 ### macOS CI setup
 
