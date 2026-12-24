@@ -24,11 +24,19 @@ Thank you for taking the time to participate in the [sentiment survey](https://g
 [Coverage Codecov]: https://codecov.io/gh/microsoft/msphpsql/branch/dev/graph/badge.svg
 [codecov-site]: https://codecov.io/gh/microsoft/msphpsql
 
+### 1ES CI pilot
+
+The public Azure pipeline uses its existing Microsoft-hosted images by default. To pilot `PHP-1ES-Public`, manually run the pipeline from a trusted branch and set `linux1ESImage` (for example, `AzurePipelines-ubuntu-22.04`) for the Linux and coverage jobs. Set `windows1ESImage` independently (for example, `AzurePipelines-Windows-Latest`) for the Windows job. These values are 1ES `ImageOverride` aliases, not `vmImage` labels. Leaving either parameter at `microsoft-hosted` keeps those jobs on their original images. The macOS job stays on `macos-latest` until an approved public macOS image is available.
+
 ### macOS CI setup
 
-The macOS job in `azure-pipelines.yml` reuses installed Homebrew formulae without automatic updates or upgrades, installs missing tools serially, and uses the Docker CLI with Colima rather than Docker Desktop. Its minimal PHP build does not enable `intl`, so it does not install ICU. PHP's build system still checks the required Bison and re2c versions.
+The macOS job in `azure-pipelines.yml` reuses installed Homebrew build dependencies and checks whether Docker, Lima and Colima already work on the runner. Because Homebrew lacks Intel bottles for some tools, missing Docker CLI, Lima and Colima are downloaded as pinned official release binaries and verified with SHA-256 instead of being compiled. Homebrew compiles re2c only when the pipeline cache misses, then caches the binary. ODBC Driver 18 is installed without its OpenSSL 4 dependency and uses OpenSSL 3. The job uses the Docker CLI with Colima rather than Docker Desktop. Its minimal PHP build enables neither `intl` nor `iconv`, so it does not install ICU or libiconv. PHP's build system still checks the required Bison and re2c versions.
 
 After ODBC installation, Colima and SQL Server startup run alongside PHP compilation. The job waits for both, uses bounded SQL connection probes instead of fixed startup sleeps, and prints setup diagnostics even when compilation fails. Both functional suites still run in full. `test/tools/test_macos_ci_setup.py` exercises this coordination and failure handling with mocked tools; actual macOS CI is required to measure runtime savings.
+
+### Functional test retries
+
+On Linux, Windows and macOS, each functional suite reruns only the tests that left `.diff` files, up to two more times, using `test/tools/retry_failed_tests.py`. A test counts as fixed only when a rerun reports `PASS` (or `run-tests.php`'s own "passed on retry attempt" warning); it is then reported as passed with a "Flaky test passed on retry" warning. Any other outcome, including SKIP, restores the original `.diff`, so the test still fails the job. Retries are skipped when more than 25 tests fail, since that indicates a real break rather than flakiness, and stop after a total of 15 minutes so results are still published. If the first run's log has no complete summary, executed no tests (all skipped), or reports borked tests, the step fails without retrying. Reruns on Windows do not collect code coverage.
 
 ### Fabric Warehouse warning regression coverage
 

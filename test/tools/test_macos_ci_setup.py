@@ -16,19 +16,65 @@ MOCKS = r"""
 brew() {
     case "$1" in
         list)
-            if [[ "$SCENARIO" != reuse && ( "$4" == docker || "$4" == colima ) ]]; then
+            if [[ "$4" == re2c && ( "$SCENARIO" == missing || "$SCENARIO" == install_failure || "$SCENARIO" == cached_re2c ) ]]; then
                 return 1
+            fi
+            if [[ "$4" == re2c ]]; then
+                mkdir -p "$brew_prefix/opt/re2c/bin"
+                printf '#!/usr/bin/env bash\necho "re2c 4.6"\n' > "$brew_prefix/opt/re2c/bin/re2c"
             fi
             echo "$4 1.0" ;;
         install)
             echo "INSTALL $*"
-            [[ "$SCENARIO" != install_failure ]] ;;
+            [[ "$SCENARIO" != install_failure ]] || return 1
+            if [[ " $* " == *" re2c "* ]]; then
+                mkdir -p "$brew_prefix/opt/re2c/bin"
+                printf '#!/usr/bin/env bash\necho "re2c 4.6"\n' > "$brew_prefix/opt/re2c/bin/re2c"
+                chmod +x "$brew_prefix/opt/re2c/bin/re2c"
+            fi ;;
         *) echo "Unexpected brew command: $*" >&2; return 1 ;;
     esac
 }
+tool_present() {
+    [[ -f "$CI_TOOLS_DIR/bin/$1" ]] && return 0
+    [[ "$SCENARIO" != missing && "$SCENARIO" != checksum_failure ]] || return 1
+    [[ "$1" != docker || "$SCENARIO" != docker_unavailable ]]
+}
+curl() {
+    echo "FETCH ${@: -1}"
+    touch "$5"
+}
+shasum() {
+    cat > /dev/null
+    [[ "$SCENARIO" != checksum_failure ]]
+}
+tar() {
+    case "$2" in
+        *docker.tgz) mkdir -p "$4/docker"; touch "$4/docker/docker" ;;
+        *lima.tar.gz) mkdir -p "$4/bin"; touch "$4/bin/limactl" ;;
+        *) return 1 ;;
+    esac
+}
+limactl() {
+    tool_present limactl || return 1
+    echo "limactl version 2.3.1"
+}
 colima() {
+    if [[ "$1" == version ]]; then
+        tool_present colima || return 1
+        echo "colima version 0.10.3"
+        return 0
+    fi
+    if [[ "$1" == delete ]]; then
+        echo "COLIMA_DELETE"
+        return 0
+    fi
     echo "COLIMA_LOG"
     [[ "$SCENARIO" != colima_failure ]] || return 7
+    if [[ "$SCENARIO" == colima_flaky && ! -f "$TEST_ROOT/colima-failed-once" ]]; then
+        touch "$TEST_ROOT/colima-failed-once"
+        return 7
+    fi
     for ((i=0; i<100; i++)); do
         [[ ! -f "$TEST_ROOT/build-started" ]] || return 0
         command sleep 0.05
@@ -37,8 +83,13 @@ colima() {
     return 1
 }
 docker() {
-    echo "DOCKER $*"
+    if [[ "$1" != --version ]]; then
+        echo "DOCKER $*"
+    fi
     case "$1" in
+        --version)
+            tool_present docker || return 1
+            echo "Docker version 29.10.2" ;;
         info) [[ "$SCENARIO" != docker_failure ]] ;;
         run)
             [[ "$SA_PASSWORD" == "$SQLCMDPASSWORD" && "$*" == *"-e SA_PASSWORD"* ]] || return 1
@@ -65,6 +116,11 @@ make() {
 sysctl() { echo 2; }
 sleep() { :; }
 mktemp() {
+    if [[ "$1" == -d ]]; then
+        mkdir -p "$TEST_ROOT/downloads"
+        echo "$TEST_ROOT/downloads"
+        return
+    fi
     : > "$TEST_ROOT/setup.log"
     echo "$TEST_ROOT/setup.log"
 }
@@ -92,7 +148,7 @@ class MacOSCISetupTests(unittest.TestCase):
         cls.pipeline = PIPELINE.read_text(encoding="utf-8").split("- job: Linux\n")[0]
         cls.build = cls.step("Build PHP with Drivers and Start SQL Server")
         prerequisites = cls.step("Install Prerequisites")
-        cls.install = prerequisites[
+        cls.install = 'brew_prefix="$TEST_ROOT/brew"\n' + prerequisites[
             prerequisites.index("missing=()"):prerequisites.index('echo "Setting up environment..."')
         ]
 
@@ -105,6 +161,7 @@ class MacOSCISetupTests(unittest.TestCase):
     def run_script(self, script, scenario, root):
         script = script.replace("$(Build.SourcesDirectory)", "$TEST_ROOT")
         script = script.replace("$(sqlUser)", "sa").replace("$(phpver)", "8.5")
+        script = re.sub(r"\$\((docker|lima|colima)(Version|Sha256)\)", r"\1-\2", script)
         return subprocess.run(
             [self.bash, "--noprofile", "--norc", "-s"],
             input=MOCKS + "\nset -e\n" + script + "\necho STEP_VERIFIED\n",
@@ -115,6 +172,8 @@ class MacOSCISetupTests(unittest.TestCase):
                 "SCENARIO": scenario,
                 "TEST_ROOT": root.as_posix(),
                 "SQLCMDPASSWORD": "mock-password",
+                "RE2C_CACHE_DIR": (root / "re2c-cache").as_posix(),
+                "CI_TOOLS_DIR": (root / "tools").as_posix(),
             },
             timeout=15,
         )
@@ -140,28 +199,65 @@ class MacOSCISetupTests(unittest.TestCase):
             probes = root / "probes"
             return result, len(probes.read_text().splitlines()) if probes.exists() else 0
 
-    def test_installed_tools_are_reused_and_missing_tools_installed_once(self):
+    def run_install(self, scenario, cached_re2c=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            reused = self.run_script(self.install, "reuse", root)
-            self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
-            self.assertNotIn("INSTALL", reused.stdout)
-            missing = self.run_script(self.install, "missing", root)
-            self.assertEqual(missing.returncode, 0, missing.stdout + missing.stderr)
-            self.assertEqual(missing.stdout.count("INSTALL"), 1)
-            self.assertIn("INSTALL install --formula docker colima", missing.stdout)
-            failed = self.run_script(self.install, "install_failure", root)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertNotIn("STEP_VERIFIED", failed.stdout)
+            if cached_re2c:
+                re2c = root / "re2c-cache" / "bin" / "re2c"
+                re2c.parent.mkdir(parents=True)
+                re2c.write_text('#!/usr/bin/env bash\necho "re2c 4.6"\n', encoding="utf-8", newline="\n")
+                re2c.chmod(0o755)
+            result = self.run_script(self.install, scenario, root)
+            output = result.stdout + result.stderr
+            installs = [line for line in result.stdout.splitlines() if line.startswith("INSTALL ")]
+            fetches = [line for line in result.stdout.splitlines() if line.startswith("FETCH ")]
+            return result, output, installs, fetches, (root / "re2c-cache" / "bin" / "re2c").exists()
+
+    def test_installed_tools_are_reused(self):
+        result, output, installs, fetches, cached = self.run_install("reuse")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual((installs, fetches), ([], []))
+        self.assertTrue(cached, "Installed re2c was not copied into the pipeline cache")
+        for tool in ("re2c", "Docker version", "limactl version", "colima version"):
+            self.assertIn(f"Reusing {tool}", result.stdout)
+
+    def test_cached_re2c_avoids_homebrew_build(self):
+        result, output, installs, fetches, _ = self.run_install("cached_re2c", cached_re2c=True)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual((installs, fetches), ([], []))
+        self.assertIn("Reusing cached re2c 4.6", result.stdout)
+        self.assertIn("##vso[task.prependpath]", result.stdout)
+
+    def test_missing_tools_use_release_binaries_and_cache_re2c(self):
+        result, output, installs, fetches, cached = self.run_install("docker_unavailable")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(installs, [])
+        self.assertEqual(len(fetches), 1)
+        self.assertIn("docker-docker-Version.tgz", fetches[0])
+
+        result, output, installs, fetches, cached = self.run_install("missing")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(installs, ["INSTALL install --formula re2c"])
+        self.assertEqual(len(fetches), 3)
+        self.assertTrue(cached, "Built re2c was not copied into the pipeline cache")
+        self.assertIn("STEP_VERIFIED", result.stdout)
+
+    def test_install_and_checksum_failures_stop_the_step(self):
+        for scenario in ("install_failure", "checksum_failure"):
+            with self.subTest(scenario=scenario):
+                result, output, *_ = self.run_install(scenario)
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertNotIn("STEP_VERIFIED", result.stdout)
 
     def test_sql_setup_overlaps_build_and_retries_until_ready(self):
-        for scenario, count in (("success", 1), ("delayed_ready", 3)):
+        for scenario, count in (("success", 1), ("delayed_ready", 3), ("colima_flaky", 1)):
             with self.subTest(scenario=scenario):
                 result, probes = self.run_build(scenario)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(probes, count)
                 self.assertIn("STEP_VERIFIED", result.stdout)
                 self.assertIn("SQL_READY", result.stdout)
+                self.assertEqual(result.stdout.count("COLIMA_DELETE"), 1 if scenario == "colima_flaky" else 0)
 
     def test_setup_failures_cannot_be_hidden_by_successful_build(self):
         for scenario in ("colima_failure", "docker_failure", "container_failure", "readiness_timeout"):
@@ -176,6 +272,9 @@ class MacOSCISetupTests(unittest.TestCase):
                     self.assertIn("CONTAINER_DIAGNOSTICS", result.stdout)
                 else:
                     self.assertEqual(probes, 0)
+                if scenario == "colima_failure":
+                    self.assertEqual(result.stdout.count("COLIMA_LOG"), 3)
+                    self.assertIn("Colima did not start after 3 attempts", result.stdout)
 
     def test_build_failures_still_join_setup_and_print_its_log(self):
         for scenario in ("buildconf_failure", "configure_failure", "make_failure"):

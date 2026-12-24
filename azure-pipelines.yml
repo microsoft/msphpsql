@@ -1,6 +1,16 @@
 # Add steps that build, run tests, deploy, and more:
 # https://aka.ms/yaml
 
+parameters:
+- name: linux1ESImage
+  displayName: '1ES image override for Linux and coverage (manual pilot)'
+  type: string
+  default: 'microsoft-hosted'
+- name: windows1ESImage
+  displayName: '1ES image override for Windows (manual pilot)'
+  type: string
+  default: 'microsoft-hosted'
+
 variables:
   server: 'localhost,1433'
   host: 'sql1'
@@ -20,7 +30,7 @@ jobs:
 - job: macOS
   pool:
     vmImage: 'macos-latest'
-  # Homebrew no longer provides Intel bottles; source-built setup can take over 80 minutes.
+  # Homebrew lacks some Intel bottles; a cold re2c cache still compiles it from source.
   # Allow PHP compilation and both complete functional suites to run after provisioning.
   timeoutInMinutes: 150
   variables:
@@ -31,6 +41,14 @@ jobs:
     HOMEBREW_NO_AUTO_UPDATE: '1'
     HOMEBREW_NO_INSTALL_UPGRADE: '1'
     DOCKER_CONTEXT: 'colima'
+    # Official Intel release binaries avoid compiling Go, Docker and Lima through Homebrew.
+    # The SHA-256 values are public release checksums, not secrets.
+    dockerVersion: '29.10.2'
+    dockerSha256: '9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d' # DevSkim: ignore DS173237
+    limaVersion: '2.3.1'
+    limaSha256: '56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf' # DevSkim: ignore DS173237
+    colimaVersion: '0.10.3'
+    colimaSha256: '3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b' # DevSkim: ignore DS173237
   steps:
   - checkout: self
     clean: true
@@ -41,12 +59,22 @@ jobs:
       versionSpec: '3.x'
       architecture: 'x64'
 
-  - script: python3 test/tools/test_macos_ci_setup.py
+  - script: |
+      set -e
+      python3 test/tools/test_macos_ci_setup.py
+      python3 test/tools/test_retry_failed_tests.py
     displayName: 'Validate macOS Setup Scripts'
 
   #########################################
   # Install Prerequisites (Homebrew)
   #########################################
+  # Homebrew has no Intel re2c bottle; reuse the binary compiled by an earlier run.
+  - task: Cache@2
+    inputs:
+      key: 'macos-re2c | v1 | "$(Agent.OS)" | "$(Agent.OSArchitecture)"'
+      path: $(Pipeline.Workspace)/re2c
+    displayName: 'Restore re2c Cache'
+
   - script: |
       set -e
       echo "Installing prerequisites via Homebrew..."
@@ -69,25 +97,79 @@ jobs:
         exit 1
       fi
       
-      # Reuse installed formulae; serialize Homebrew writes before starting parallel work.
-      # This minimal PHP build does not enable intl, so ICU is not needed.
+      # Reuse hosted tools; serialize Homebrew writes before starting parallel work.
+      # This minimal PHP build enables neither intl nor iconv, so ICU and libiconv are not needed.
       missing=()
-      for formula in autoconf automake libtool pkgconf libiconv bison re2c docker colima; do
+      for formula in autoconf automake libtool pkgconf bison; do
         if installed="$(brew list --formula --versions "$formula")" && [[ -n "$installed" ]]; then
           echo "Reusing $installed"
         else
           missing+=("$formula")
         fi
       done
+
+      cache_re2c=
+      if version="$("$RE2C_CACHE_DIR/bin/re2c" --version 2>/dev/null)"; then
+        echo "Reusing cached $version"
+        echo "##vso[task.prependpath]$RE2C_CACHE_DIR/bin"
+      elif installed="$(brew list --formula --versions re2c)" && [[ -n "$installed" ]]; then
+        echo "Reusing $installed"
+        cache_re2c=1
+      else
+        missing+=(re2c)
+        cache_re2c=1
+      fi
       if [[ ${#missing[@]} -gt 0 ]]; then
         brew install --formula "${missing[@]}"
       fi
+      if [[ -n "$cache_re2c" ]]; then
+        mkdir -p "$RE2C_CACHE_DIR/bin"
+        cp "$brew_prefix/opt/re2c/bin/re2c" "$RE2C_CACHE_DIR/bin/re2c"
+      fi
+
+      fetch() {
+        curl -fsSL --retry 3 -o "$3" "$1"
+        echo "$2  $3" | shasum -a 256 -c -
+      }
+      download_dir="$(mktemp -d)"
+      mkdir -p "$CI_TOOLS_DIR/bin"
+      if version="$(docker --version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://download.docker.com/mac/static/stable/x86_64/docker-$(dockerVersion).tgz" \
+          "$(dockerSha256)" "$download_dir/docker.tgz"
+        tar -xzf "$download_dir/docker.tgz" -C "$download_dir"
+        install -m 0755 "$download_dir/docker/docker" "$CI_TOOLS_DIR/bin/docker"
+      fi
+      if version="$(limactl --version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://github.com/lima-vm/lima/releases/download/v$(limaVersion)/lima-$(limaVersion)-Darwin-x86_64.tar.gz" \
+          "$(limaSha256)" "$download_dir/lima.tar.gz"
+        tar -xzf "$download_dir/lima.tar.gz" -C "$CI_TOOLS_DIR"
+      fi
+      if version="$(colima version 2>/dev/null)"; then
+        echo "Reusing $version"
+      else
+        fetch "https://github.com/abiosoft/colima/releases/download/v$(colimaVersion)/colima-Darwin-x86_64" \
+          "$(colimaSha256)" "$download_dir/colima"
+        install -m 0755 "$download_dir/colima" "$CI_TOOLS_DIR/bin/colima"
+      fi
+      rm -rf "$download_dir"
+      export PATH="$CI_TOOLS_DIR/bin:$PATH"
+      echo "##vso[task.prependpath]$CI_TOOLS_DIR/bin"
+      docker --version
+      limactl --version
+      colima version
       
       echo "Setting up environment..."
       echo "##vso[task.prependpath]$brew_prefix/opt/bison/bin"
       
       echo "Prerequisites installed successfully!"
     displayName: 'Install Prerequisites'
+    env:
+      RE2C_CACHE_DIR: $(Pipeline.Workspace)/re2c
+      CI_TOOLS_DIR: $(Agent.TempDirectory)/macos-tools
 
   - powershell: |
       $guid = [guid]::NewGuid().ToString()
@@ -106,20 +188,23 @@ jobs:
         brew trust --tap microsoft/mssql-release
       fi
       brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
-      # Check certificate bootstrap before spending time compiling dependent formulae.
-      if ! brew install --verbose ca-certificates; then
-        echo "##[warning]Certificate installation failed; running its post-install step once with noninteractive diagnostics."
-        HOMEBREW_DISABLE_DEBREW=1 brew postinstall --debug --verbose ca-certificates
-      fi
-      if ! HOMEBREW_ACCEPT_EULA=Y brew install --verbose \
-        microsoft/mssql-release/msodbcsql18 \
-        microsoft/mssql-release/mssql-tools18; then
-        echo "##[warning]ODBC installation failed; retrying the reported OpenSSL post-install step once."
-        HOMEBREW_DISABLE_DEBREW=1 brew postinstall --debug --verbose openssl@4
-        HOMEBREW_ACCEPT_EULA=Y brew install --verbose \
-          microsoft/mssql-release/msodbcsql18 \
-          microsoft/mssql-release/mssql-tools18
-      fi
+      # The tap's openssl dependency resolves to OpenSSL 4, which ODBC 18 does not support and
+      # Intel Homebrew compiles from source. Install the driver against OpenSSL 3 instead.
+      for formula in unixodbc openssl@3; do
+        if installed="$(brew list --formula --versions "$formula")" && [[ -n "$installed" ]]; then
+          echo "Reusing $installed"
+        else
+          brew install --formula "$formula"
+        fi
+      done
+      # Homebrew drops ignored dependencies from the build PATH, so register with unixODBC afterwards.
+      HOMEBREW_ACCEPT_EULA=Y brew install --ignore-dependencies --without-registration \
+        microsoft/mssql-release/msodbcsql18
+      HOMEBREW_ACCEPT_EULA=Y brew install --ignore-dependencies \
+        microsoft/mssql-release/mssql-tools18
+      odbcinst -u -d -n "ODBC Driver 18 for SQL Server" || true
+      odbcinst -i -d -f "$(brew --prefix msodbcsql18)/odbcinst.ini"
+      odbcinst -q -d -n "ODBC Driver 18 for SQL Server"
       
       # Verify installation
       if driver_files=$(brew list --verbose msodbcsql18) && [[ -n "$driver_files" ]]; then
@@ -138,7 +223,6 @@ jobs:
       
       # ODBC 18 loads opt/openssl, but Homebrew's alias now resolves to unsupported OpenSSL 4.
       # Keep the compatibility alias on this disposable runner for sqlcmd and PHP child processes.
-      brew install openssl@3
       openssl_prefix="$(brew --prefix openssl@3)"
       test -r "$openssl_prefix/lib/libssl.3.dylib"
       test -r "$openssl_prefix/lib/libcrypto.3.dylib"
@@ -219,7 +303,19 @@ jobs:
       (
         set -e
         echo "Starting Colima and SQL Server alongside the PHP build..."
-        colima start --cpu 2 --memory 4
+        # The VM image download from GitHub can fail transiently; retry with a clean profile.
+        for ((attempt=1; ; attempt++)); do
+          if colima start --cpu 2 --memory 4; then
+            break
+          fi
+          if [[ $attempt -ge 3 ]]; then
+            echo "##[error]Colima did not start after $attempt attempts."
+            exit 1
+          fi
+          echo "Colima start failed; retrying ($attempt/3)..."
+          colima delete --force || true
+          sleep 15
+        done
         docker info
         export SA_PASSWORD="$SQLCMDPASSWORD"
         docker run -e ACCEPT_EULA=Y -e SA_PASSWORD \
@@ -455,11 +551,16 @@ jobs:
       pdo_borked=0
       
       echo "Running sqlsrv tests..."
-      $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P sqlsrv/*.phpt --no-color 2>&1 | tee sqlsrv-macos.log || true
+      $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P sqlsrv/*.phpt --no-color 2>&1 | tee sqlsrv-macos.log \
+        || { echo "##[error]Could not write sqlsrv-macos.log."; exit 1; }
+      # Record helper rejections (incomplete, all-skipped or borked runs) so pdo_sqlsrv still runs.
+      sqlsrv_retry_status=0
+      python3 $(REPO_ROOT)/test/tools/retry_failed_tests.py --dir sqlsrv --log sqlsrv-macos.log -- \
+        $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P --no-color || sqlsrv_retry_status=$?
       
-      # Check for test failures and borked tests
-      if grep -q "Tests failed.*[1-9]" sqlsrv-macos.log; then
-          sqlsrv_failed=$(grep "Tests failed" sqlsrv-macos.log | grep -oE '[0-9]+' | head -1)
+      # Count failures left after retries; run-tests.php removes .diff files for tests that pass.
+      sqlsrv_failed=$(find sqlsrv -maxdepth 1 -name '*.diff' | wc -l | tr -d ' ')
+      if [[ $sqlsrv_failed -gt 0 ]]; then
           echo "sqlsrv tests failed: $sqlsrv_failed"
       fi
       if grep -q "Tests borked.*[1-9]" sqlsrv-macos.log; then
@@ -479,11 +580,14 @@ jobs:
       export MSSQL_DATABASE_NAME='$(macOS_pdo_sqlsrv_db)'
       
       echo "Running pdo_sqlsrv tests..."
-      $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P pdo_sqlsrv/*.phpt --no-color 2>&1 | tee pdo_sqlsrv-macos.log || true
+      $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P pdo_sqlsrv/*.phpt --no-color 2>&1 | tee pdo_sqlsrv-macos.log \
+        || { echo "##[error]Could not write pdo_sqlsrv-macos.log."; exit 1; }
+      pdo_retry_status=0
+      python3 $(REPO_ROOT)/test/tools/retry_failed_tests.py --dir pdo_sqlsrv --log pdo_sqlsrv-macos.log -- \
+        $PHP_BIN run-tests.php -p $PHP_BIN -c $PHP_INI -P --no-color || pdo_retry_status=$?
       
-      # Check for test failures and borked tests
-      if grep -q "Tests failed.*[1-9]" pdo_sqlsrv-macos.log; then
-          pdo_failed=$(grep "Tests failed" pdo_sqlsrv-macos.log | grep -oE '[0-9]+' | head -1)
+      pdo_failed=$(find pdo_sqlsrv -maxdepth 1 -name '*.diff' | wc -l | tr -d ' ')
+      if [[ $pdo_failed -gt 0 ]]; then
           echo "pdo_sqlsrv tests failed: $pdo_failed"
       fi
       if grep -q "Tests borked.*[1-9]" pdo_sqlsrv-macos.log; then
@@ -502,6 +606,10 @@ jobs:
       # Fail if there are test failures or borked tests
       total_failed=$((${sqlsrv_failed:-0} + ${pdo_failed:-0}))
       total_borked=$((${sqlsrv_borked:-0} + ${pdo_borked:-0}))
+      if [[ $sqlsrv_retry_status -ne 0 || $pdo_retry_status -ne 0 ]]; then
+          echo "##[error]Test run check failed (sqlsrv: $sqlsrv_retry_status, pdo_sqlsrv: $pdo_retry_status)."
+          exit 1
+      fi
       if [[ $total_failed -gt 0 || $total_borked -gt 0 ]]; then
           echo "Total test failures: $total_failed (sqlsrv: ${sqlsrv_failed:-0}, pdo_sqlsrv: ${pdo_failed:-0})"
           echo "Total borked tests: $total_borked (sqlsrv: ${sqlsrv_borked:-0}, pdo_sqlsrv: ${pdo_borked:-0})"
@@ -580,7 +688,12 @@ jobs:
   variables:
     phpver: 8.5
   pool:
-    vmImage: 'ubuntu-24.04'
+    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+      vmImage: 'ubuntu-24.04'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -782,6 +895,7 @@ jobs:
       sed -i -e 's/TARGET_PASSWORD/'"$(pwd)"'/g' MsSetup.inc
       
       echo "MsSetup.inc files updated"
+      echo "##vso[task.setvariable variable=functionalTestsReady]true"
     displayName: 'Update test configuration files'
 
   - script: |
@@ -793,7 +907,11 @@ jobs:
       export MSSQL_DRIVER_NAME='ODBC Driver 18 for SQL Server'
       export TZ='Asia/Shanghai'
       export LC_ALL='en_US.UTF-8'
-      php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../sqlsrv.log
+      # Without pipefail this checks only tee, so PHPT failures still reach the retry and results steps.
+      php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../sqlsrv.log \
+        || { echo "##[error]Could not write sqlsrv.log."; exit 1; }
+      python3 $(Build.SourcesDirectory)/test/tools/retry_failed_tests.py --log ../sqlsrv.log -- \
+        php run-tests.php --no-color --show-diff --set-timeout 600
     displayName: 'Run sqlsrv functional tests'
 
   - script: |
@@ -805,8 +923,12 @@ jobs:
       export MSSQL_DRIVER_NAME='ODBC Driver 18 for SQL Server'
       export TZ='Asia/Shanghai'
       export LC_ALL='en_US.UTF-8'
-      php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../pdo_sqlsrv.log
+      php run-tests.php *.phpt --no-color --show-diff --set-timeout 600 2>&1 | tee ../pdo_sqlsrv.log \
+        || { echo "##[error]Could not write pdo_sqlsrv.log."; exit 1; }
+      python3 $(Build.SourcesDirectory)/test/tools/retry_failed_tests.py --log ../pdo_sqlsrv.log -- \
+        php run-tests.php --no-color --show-diff --set-timeout 600
     displayName: 'Run pdo_sqlsrv functional tests'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
   - script: |
       pip install gcovr
@@ -819,6 +941,7 @@ jobs:
       echo "Coverage report generated:"
       ls -la $(Build.SourcesDirectory)/coverage.xml
     displayName: 'Collect code coverage'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
   - script: python test/tools/test_phpt_output.py
     displayName: 'Validate PHPT result conversion'
@@ -831,8 +954,10 @@ jobs:
       python output.py
       ls -l *.xml
     displayName: 'Processing test results'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
   - task: PublishTestResults@2
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
     inputs:
       testResultsFormat: 'JUnit'
       testResultsFiles: '*.xml'
@@ -861,11 +986,17 @@ jobs:
     condition: always()
 
 - job: Windows
+  timeoutInMinutes: 90
   variables:
     phpVersion: 8.5
   pool:
-    # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
-    vmImage: 'windows-2022'
+    ${{ if eq(parameters.windows1ESImage, 'microsoft-hosted') }}:
+      # PHP's vs17 SDK requires Visual Studio 2022, not the latest VS2026 image.
+      vmImage: 'windows-2022'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.windows1ESImage }}
   steps:
   - checkout: self
     clean: true
@@ -896,6 +1027,9 @@ jobs:
     inputs:
       versionSpec: '3.x'
       architecture: 'x64'
+
+  - script: python test\tools\test_retry_failed_tests.py
+    displayName: 'Validate failed test retries'
 
   - powershell: |
       # Download and install PHP 8.5 to match the drivers we're building
@@ -1025,51 +1159,29 @@ jobs:
       
       Write-Host "Updated pdo_sqlsrv MsSetup.inc:"
       Select-String "server|Database" .\MsSetup.inc
-      
-      cd $(Build.SourcesDirectory)\test\bvt\sqlsrv
-      (Get-Content .\connect.inc) | ForEach-Object { 
-          $_ -replace '(\$server = )[^;]+;', "`$1'$server';" `
-             -replace '(\$databaseName = )[^;]+;', "`$1'$(sqlsrv_db)';" `
-             -replace '(\$uid = )[^;]+;', "`$1'$(sqlUser)';" `
-             -replace '(\$pwd = )[^;]+;', "`$1'$(pwd)';" 
-      } | Set-Content .\connect.inc
-      
-      cd $(Build.SourcesDirectory)\test\bvt\pdo_sqlsrv
-      (Get-Content .\connect.inc) | ForEach-Object { 
-          $_ -replace '(\$server = )[^;]+;', "`$1'$server';" `
-             -replace '(\$databaseName = )[^;]+;', "`$1'$(pdo_sqlsrv_db)';" `
-             -replace '(\$uid = )[^;]+;', "`$1'$(sqlUser)';" `
-             -replace '(\$pwd = )[^;]+;', "`$1'$(pwd)';" 
-      } | Set-Content .\connect.inc
     displayName: 'Update connection credentials'
 
   - powershell: |
+      $ErrorActionPreference = 'Stop'
+      $msi = Join-Path $env:AGENT_TEMPDIRECTORY 'msodbcsql.msi'
       Write-Host "Downloading ODBC Driver 18 for SQL Server..."
-      $client = New-Object Net.WebClient
-      # Download ODBC Driver 18 MSI
-      $client.DownloadFile('https://go.microsoft.com/fwlink/?linkid=2345415', '$(Build.SourcesDirectory)\msodbcsql.msi')
-      Write-Host "Downloaded msodbcsql.msi"
-      dir $(Build.SourcesDirectory)\msodbcsql.msi
-    displayName: 'Download ODBC Driver 18 MSI'
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/?linkid=2345415' -OutFile $msi
 
-  - script: |
-      cd $(Build.SourcesDirectory)
-      msiexec /i "msodbcsql.msi" /q IACCEPTMSODBCSQLLICENSETERMS=YES ADDLOCAL=ALL
-      echo "Verifying ODBC Driver 18 installation..."
-      reg query "HKLM\SOFTWARE\ODBC\odbcinst.ini\ODBC Driver 18 for SQL Server"
-      dir %WINDIR%\System32\msodbcsql*.dll
-    displayName: 'Install ODBC Driver 18'
-
-  - powershell: |
-      Write-Host "Verifying ODBC Driver 18 installation..."
-      Get-OdbcDriver | Where-Object { $_.Name -like "*SQL Server*" } | Format-Table Name, Platform -AutoSize
-      $driver18 = Get-OdbcDriver | Where-Object { $_.Name -eq "ODBC Driver 18 for SQL Server" }
-      if (-not $driver18) {
-          Write-Host "##[error]ODBC Driver 18 for SQL Server NOT found after installation!"
-          exit 1
+      $install = Start-Process -FilePath 'msiexec.exe' -ArgumentList @(
+          '/i', ('"{0}"' -f $msi), '/quiet', '/norestart', 'IACCEPTMSODBCSQLLICENSETERMS=YES', 'ADDLOCAL=ALL'
+      ) -Wait -PassThru
+      if ($install.ExitCode -eq 3010) {
+          Write-Warning 'ODBC Driver 18 installation requested a restart; checking the current registration.'
+      } elseif ($install.ExitCode -ne 0) {
+          throw "ODBC Driver 18 MSI failed with exit code $($install.ExitCode)."
       }
-      Write-Host "✓ ODBC Driver 18 for SQL Server installed successfully"
-    displayName: 'Verify ODBC Driver 18 installation'
+
+      $driver = Get-OdbcDriver -Name 'ODBC Driver 18 for SQL Server' -Platform '64-bit'
+      if (-not $driver) {
+          throw '64-bit ODBC Driver 18 for SQL Server not found after installation.'
+      }
+      Write-Host '64-bit ODBC Driver 18 for SQL Server is registered.'
+    displayName: 'Install and verify ODBC Driver 18'
 
   - powershell: |
       $client = New-Object Net.WebClient
@@ -1139,6 +1251,7 @@ jobs:
       } else {
           throw "OpenCppCoverage executable not found"
       }
+      Write-Host "##vso[task.setvariable variable=functionalTestsReady]true"
     displayName: 'Install OpenCppCoverage'
 
   - script: |
@@ -1149,6 +1262,7 @@ jobs:
       set MSSQL_PASSWORD=$(pwd)
       set MSSQL_DATABASE_NAME=$(sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\sqlsrv.log
+      if errorlevel 1 exit /b 1
     displayName: 'Run sqlsrv functional tests'
 
   - powershell: |
@@ -1166,6 +1280,16 @@ jobs:
     timeoutInMinutes: 10
 
   - script: |
+      cd $(Build.SourcesDirectory)\test\functional\sqlsrv
+      set MSSQL_SERVER=(localdb)\MSSQLLocalDB
+      set MSSQL_USER=$(sqlUser)
+      set MSSQL_PASSWORD=$(pwd)
+      set MSSQL_DATABASE_NAME=$(sqlsrv_db)
+      python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py --log ..\sqlsrv.log -- php run-tests.php --no-color --show-diff
+    displayName: 'Retry failed sqlsrv functional tests'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
+
+  - script: |
       set PATH=C:\Program Files\OpenCppCoverage;%PATH%
       cd $(Build.SourcesDirectory)\test\functional\pdo_sqlsrv
       set MSSQL_SERVER=(localdb)\MSSQLLocalDB
@@ -1173,7 +1297,10 @@ jobs:
       set MSSQL_PASSWORD=$(pwd)
       set MSSQL_DATABASE_NAME=$(pdo_sqlsrv_db)
       OpenCppCoverage --sources $(Build.SourcesDirectory)\buildscripts --modules php_pdo_sqlsrv.dll --cover_children --export_type cobertura:$(Build.SourcesDirectory)\coverage-pdo_sqlsrv.xml -- php run-tests.php *.phpt --no-color --show-diff 2>&1 | tee ..\pdo_sqlsrv.log
+      if errorlevel 1 exit /b 1
+      python $(Build.SourcesDirectory)\test\tools\retry_failed_tests.py --log ..\pdo_sqlsrv.log -- php run-tests.php --no-color --show-diff
     displayName: 'Run pdo_sqlsrv functional tests'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
   - script: python test\tools\test_phpt_output.py
     displayName: 'Validate PHPT result conversion'
@@ -1182,15 +1309,13 @@ jobs:
       cd $(Build.SourcesDirectory)\test\functional\
       dir sqlsrv\*.diff 2>nul && type sqlsrv\*.diff || echo No sqlsrv diff files
       dir pdo_sqlsrv\*.diff 2>nul && type pdo_sqlsrv\*.diff || echo No pdo_sqlsrv diff files
-      cd $(Build.SourcesDirectory)\test\bvt\
-      dir sqlsrv\*.diff 2>nul && type sqlsrv\*.diff || echo No BVT sqlsrv diff files
-      dir pdo_sqlsrv\*.diff 2>nul && type pdo_sqlsrv\*.diff || echo No BVT pdo_sqlsrv diff files
-      cd $(Build.SourcesDirectory)\test\functional\
       python output.py
       dir *.xml
     displayName: 'Processing test results'
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
 
   - task: PublishTestResults@2
+    condition: and(succeededOrFailed(), eq(variables['functionalTestsReady'], 'true'))
     inputs:
       testResultsFormat: 'JUnit'
       testResultsFiles: '*.xml'
@@ -1226,7 +1351,12 @@ jobs:
     - Windows
   condition: succeededOrFailed()
   pool:
-    vmImage: 'ubuntu-24.04'
+    ${{ if eq(parameters.linux1ESImage, 'microsoft-hosted') }}:
+      vmImage: 'ubuntu-24.04'
+    ${{ else }}:
+      name: PHP-1ES-Public
+      demands:
+      - ImageOverride -equals ${{ parameters.linux1ESImage }}
   steps:
   - checkout: self
     fetchDepth: 1

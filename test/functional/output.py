@@ -31,7 +31,7 @@ def escape_xml_text(value):
 #           get_title - boolean flag to get the test title or not
 #           diff_content - the accumulated diff content from the log file
 # Output:   None
-def get_test_entry(search_pattern, line, index, tests_list, get_title = False, diff_content = ""):
+def get_test_entry(search_pattern, line, index, tests_list, get_title = False, diff_content = "", suite = None):
     # find the full path to the test name, enclosed by square brackets
     result = re.search(search_pattern, line)
     pos1 = result.group(1).find('[')
@@ -52,12 +52,11 @@ def get_test_entry(search_pattern, line, index, tests_list, get_title = False, d
             # .diff exists at the exact path — genuine failure
             pass
         elif os.sep not in diff_file and '/' not in diff_file:
-            # Path is just a filename (e.g. Linux runs cd into driver dir).
-            # Check both sqlsrv/ and pdo_sqlsrv/ subdirectories.
+            # Path is just a filename (e.g. Linux and Windows runs cd into the driver dir).
+            # Both suites share some file names, so only check the suite that produced this log.
             script_dir = os.path.dirname(os.path.realpath(__file__))
-            srv_path = os.path.join(script_dir, 'sqlsrv', diff_file)
-            pdo_path = os.path.join(script_dir, 'pdo_sqlsrv', diff_file)
-            if not os.path.exists(srv_path) and not os.path.exists(pdo_path):
+            suites = [suite] if suite else ['sqlsrv', 'pdo_sqlsrv']
+            if not any(os.path.exists(os.path.join(script_dir, name, diff_file)) for name in suites):
                 # .diff removed by retry — treat as PASS
                 entry = '\t<testcase name="' + test_name + '-' + index + '"/>'
                 tests_list.append(entry)
@@ -102,6 +101,8 @@ def gen_XML(logfile, number, logfilename):
 
     tests_list = []
     script_dir = os.path.dirname(os.path.realpath(__file__))
+    log_name = os.path.basename(logfile)
+    suite = 'pdo_sqlsrv' if log_name.startswith('pdo_sqlsrv') else 'sqlsrv' if log_name.startswith('sqlsrv') else None
     
     # Auto-detect encoding - check for UTF-16 LE BOM
     log_path = script_dir + os.sep + logfile
@@ -141,7 +142,7 @@ def gen_XML(logfile, number, logfilename):
                 if ".phpt" in line:
                     if "FAIL" in line:
                         diff_content = '\n'.join(diff_lines) if diff_lines else ""
-                        failnum += get_test_entry('FAIL(.*).', line, str(num), tests_list, True, diff_content)
+                        failnum += get_test_entry('FAIL(.*).', line, str(num), tests_list, True, diff_content, suite)
                         diff_lines = []  # Reset for next test
                     else:
                         get_test_entry('PASS(.*).', line, str(num), tests_list)
