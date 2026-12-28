@@ -316,6 +316,7 @@ namespace {
         { "SQLSRV_PARAM_DECLARED_STR_LENGTH", SQLSRV_PARAM_DECLARED_STR_LENGTH },
         { "SQLSRV_PARAM_DECLARED_STR_TYPE_VARCHAR", SQL_VARCHAR },
         { "SQLSRV_PARAM_DECLARED_STR_TYPE_NVARCHAR", SQL_WVARCHAR },
+        { "SQLSRV_PARAM_DECLARED_STR_TYPE_JSON", SQL_SS_JSON },
         { "SQLSRV_PARAM_DECLARED_STR_LENGTH_MAX", -1 },
 
         // used for the size for output parameters: PDO::PARAM_INT and PDO::PARAM_BOOL use the default size of int,

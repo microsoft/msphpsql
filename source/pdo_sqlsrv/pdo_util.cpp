@@ -210,7 +210,7 @@ pdo_error PDO_ERRORS[] = {
     },
     {
         PDO_SQLSRV_ERROR_INVALID_PARAM_METADATA,
-        { IMSSP, (SQLCHAR*) "Invalid parameter metadata. Specify a VARCHAR or NVARCHAR type and an integer length (1..8000 or 1..4000 respectively, or SQLSRV_PARAM_DECLARED_STR_LENGTH_MAX), with an optional character encoding.", -108, false }
+        { IMSSP, (SQLCHAR*) "Invalid parameter metadata. Specify a VARCHAR or NVARCHAR type and an integer length (1..8000 or 1..4000 respectively, or SQLSRV_PARAM_DECLARED_STR_LENGTH_MAX), or a JSON type with SQLSRV_PARAM_DECLARED_STR_LENGTH_MAX, with an optional character encoding.", -108, false }
     },
     {
         PDO_SQLSRV_ERROR_PARAM_METADATA_UNSUPPORTED,
