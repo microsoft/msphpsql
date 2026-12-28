@@ -1582,6 +1582,7 @@ bool is_streamable_type( _In_ SQLSMALLINT sql_type )
         case SQL_VARCHAR:
         case SQL_WVARCHAR:
         case SQL_SS_XML:
+        case SQL_SS_JSON:
         case SQL_LONGVARBINARY:
         case SQL_LONGVARCHAR:
         case SQL_WLONGVARCHAR:
@@ -1657,6 +1658,7 @@ void calc_string_size( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT field_index,
             case SQL_VARBINARY:
             case SQL_VARCHAR:
             case SQL_SS_XML:
+            case SQL_SS_JSON:
             case SQL_SS_UDT:
             case SQL_WLONGVARCHAR:
             case SQL_DATETIME:
@@ -2058,7 +2060,8 @@ void get_field_as_string(_Inout_ sqlsrv_stmt *stmt, _In_ SQLUSMALLINT field_inde
         // varbinary(max), text, ntext, and image data returned by a SELECT statement.
         // For varbinary(max), varchar(max) and nvarchar(max), sql_display_size will be 0, regardless
         if (sql_display_size == 0 ||
-            (sql_field_type == SQL_WLONGVARCHAR || sql_field_type == SQL_LONGVARCHAR || sql_field_type == SQL_LONGVARBINARY)) {
+            (sql_field_type == SQL_WLONGVARCHAR || sql_field_type == SQL_LONGVARCHAR || sql_field_type == SQL_LONGVARBINARY ||
+             sql_field_type == SQL_SS_JSON)) {
 
             field_len_temp = initial_field_len;
             field_value_temp = static_cast<char*>(sqlsrv_malloc(field_len_temp + extra + 1));

@@ -467,6 +467,7 @@ sqlsrv_buffered_result_set::sqlsrv_buffered_result_set( _Inout_ sqlsrv_stmt* stm
             case SQL_LONGVARCHAR:
             case SQL_WLONGVARCHAR:
             case SQL_SS_XML:
+            case SQL_SS_JSON:
                 meta[i].length = sqlsrv_buffered_result_set::meta_data::SIZE_UNKNOWN;
                 offset += sizeof( void* );
                 break;
@@ -522,6 +523,7 @@ sqlsrv_buffered_result_set::sqlsrv_buffered_result_set( _Inout_ sqlsrv_stmt* stm
             case SQL_VARCHAR:
             case SQL_SS_VARIANT:
             case SQL_LONGVARCHAR:
+            case SQL_SS_JSON:
                 // If encoding is set to UTF-8, the following types are not necessarily column size.
                 // We need to call SQLGetData with c_type SQL_C_WCHAR and set the size accordingly.
                 if ( is_utf8_encoding(encoding) ) {
