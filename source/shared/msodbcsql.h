@@ -216,6 +216,10 @@
 #define SQL_SS_TABLE                        (-153)
 #define SQL_SS_TIME2                        (-154)
 #define SQL_SS_TIMESTAMPOFFSET              (-155)
+// Native json type, as defined by JSON-capable Microsoft ODBC Driver 18 headers.
+#ifndef SQL_SS_JSON
+#define SQL_SS_JSON                         (-157)
+#endif
 
 // Local types to be used with SQL_CA_SS_SERVER_TYPE 
 #define SQL_SS_TYPE_DEFAULT                         0L

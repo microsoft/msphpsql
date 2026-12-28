@@ -227,6 +227,7 @@ zend_function_entry sqlsrv_functions[] = {
     PHP_FE( SQLSRV_SQLTYPE_BINARY, sqlsrv_sqltype_size_arginfo )
     PHP_FE( SQLSRV_SQLTYPE_CHAR, sqlsrv_sqltype_size_arginfo )
     PHP_FE( SQLSRV_SQLTYPE_DECIMAL, sqlsrv_sqltype_precision_scale_arginfo )
+    PHP_FE( SQLSRV_SQLTYPE_JSON, sqlsrv_sqltype_size_arginfo )
     PHP_FE( SQLSRV_SQLTYPE_NCHAR, sqlsrv_sqltype_size_arginfo )
     PHP_FE( SQLSRV_SQLTYPE_NUMERIC, sqlsrv_sqltype_precision_scale_arginfo )
     PHP_FE( SQLSRV_SQLTYPE_NVARCHAR, sqlsrv_sqltype_size_arginfo )
@@ -383,6 +384,7 @@ PHP_MINIT_FUNCTION(sqlsrv)
     REGISTER_LONG_CONSTANT( "SQLSRV_SQLTYPE_TABLE",            SQL_SS_TABLE, CONST_PERSISTENT | CONST_CS);
     REGISTER_LONG_CONSTANT( "SQLSRV_SQLTYPE_UNIQUEIDENTIFIER", SQL_GUID, CONST_PERSISTENT | CONST_CS );
     REGISTER_LONG_CONSTANT( "SQLSRV_SQLTYPE_XML",              SQL_SS_XML, CONST_PERSISTENT | CONST_CS );
+    REGISTER_LONG_CONSTANT( "SQLSRV_SQLTYPE_JSON",             SQL_SS_JSON, CONST_PERSISTENT | CONST_CS );
     constant_type.typeinfo.type = SQL_TYPE_DATE;
     constant_type.typeinfo.size = 10;
     constant_type.typeinfo.scale = 0;

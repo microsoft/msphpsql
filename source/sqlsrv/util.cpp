@@ -494,6 +494,10 @@ ss_error SS_ERRORS[] = {
         SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
         { IMSSP, (SQLCHAR*) "The connection is unavailable after a native cleanup failure. Close it and create a new connection.", -135, false }
     },
+    {
+        SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
+        { IMSSP, (SQLCHAR*) "The json SQL type is supported only for input parameters.", -136, false }
+    },
     // terminate the list of errors/warnings
     { UINT_MAX, {} }
 };

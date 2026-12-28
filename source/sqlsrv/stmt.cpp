@@ -1159,6 +1159,12 @@ PHP_FUNCTION(SQLSRV_SQLTYPE_DECIMAL)
     type_and_precision_calc( INTERNAL_FUNCTION_PARAM_PASSTHRU, SQL_DECIMAL );
 }
 
+// takes the size (in UTF-16 code units) of the json field
+PHP_FUNCTION(SQLSRV_SQLTYPE_JSON)
+{
+    type_and_size_calc( INTERNAL_FUNCTION_PARAM_PASSTHRU, SQL_SS_JSON );
+}
+
 // takes the size of the nchar field
 PHP_FUNCTION(SQLSRV_SQLTYPE_NCHAR)
 {
@@ -1599,6 +1605,17 @@ bool determine_column_size_or_precision( sqlsrv_stmt const* /*stmt*/, _In_ sqlsr
         case SQL_SS_TABLE:
             *column_size = SQL_SS_LENGTH_UNLIMITED;
             break;
+        case SQL_SS_JSON:
+        {
+            // the optional size is validated like nvarchar(n), but json is always bound with an unlimited column size
+            int json_size = sqlsrv_type.typeinfo.size;
+            if( json_size != SQLSRV_SIZE_MAX_TYPE && ( json_size <= 0 || json_size > ( SQL_SERVER_MAX_FIELD_SIZE >> 1 ))) {
+                *column_size = SQLSRV_INVALID_SIZE;
+                return false;
+            }
+            *column_size = SQL_SS_LENGTH_UNLIMITED;
+            break;
+        }
         case SQL_BINARY:
         case SQL_CHAR:
         case SQL_VARBINARY:
@@ -1686,6 +1703,7 @@ sqlsrv_phptype determine_sqlsrv_php_type( _In_ ss_sqlsrv_stmt const* stmt, _In_ 
         case SQL_VARCHAR:
         case SQL_WVARCHAR:
         case SQL_SS_VARIANT:
+        case SQL_SS_JSON:
             if( prefer_string || size != SQL_SS_LENGTH_UNLIMITED ) {
                 sqlsrv_phptype.typeinfo.type = SQLSRV_PHPTYPE_STRING;
                 sqlsrv_phptype.typeinfo.encoding = stmt->encoding();
@@ -2078,6 +2096,7 @@ bool is_valid_sqlsrv_sqltype( _In_ sqlsrv_sqltype sql_type )
         case SQL_LONGVARCHAR:
         case SQL_WLONGVARCHAR:
         case SQL_SS_XML:
+        case SQL_SS_JSON:
         case SQL_BINARY:
         case SQL_CHAR:
         case SQL_WCHAR:
@@ -2132,7 +2151,7 @@ void type_and_size_calc( INTERNAL_FUNCTION_PARAMETERS, _In_ int type )
 {
     char* size_p = NULL;
     size_t size_len = 0;
-    int size = 0;
+    long size = 0;
 
     if( zend_parse_parameters( ZEND_NUM_ARGS(), "s", &size_p, &size_len ) == FAILURE ) {
         return;
@@ -2149,7 +2168,7 @@ void type_and_size_calc( INTERNAL_FUNCTION_PARAMETERS, _In_ int type )
 #endif // !_WIN32
             size = atol(size_p);
             if (errno != 0) {
-                size = SQLSRV_INVALID_SIZE;
+                size = static_cast<int>(SQLSRV_INVALID_SIZE);
             }
         }
     }
@@ -2160,18 +2179,18 @@ void type_and_size_calc( INTERNAL_FUNCTION_PARAMETERS, _In_ int type )
     int max_size = SQL_SERVER_MAX_FIELD_SIZE;
     // size is actually the number of characters, not the number of bytes, so if they ask for a
     // 2 byte per character type, then we half the maximum size allowed.
-    if( type == SQL_WVARCHAR || type == SQL_WCHAR ) {
+    if( type == SQL_WVARCHAR || type == SQL_WCHAR || type == SQL_SS_JSON ) {
         max_size >>= 1;
     }
 
     if( size > max_size || size < SQLSRV_SIZE_MAX_TYPE || size == 0 ) {
         LOG( SEV_ERROR, "invalid size.  size must be > 0 and <= %1!d! characters or 'max'", max_size );
-        size = SQLSRV_INVALID_SIZE;
+        size = static_cast<int>(SQLSRV_INVALID_SIZE);
     }
 
-    sqlsrv_sqltype sql_type;
+    sqlsrv_sqltype sql_type = {};
     sql_type.typeinfo.type = type;
-    sql_type.typeinfo.size = size;
+    sql_type.typeinfo.size = static_cast<int>(size);
     sql_type.typeinfo.scale = SQLSRV_INVALID_SCALE;
 
     ZVAL_LONG( return_value, sql_type.value );

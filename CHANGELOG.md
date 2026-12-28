@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Added
+- SQLSRV native `json` input parameters, when the Microsoft ODBC driver supports the SQL Server `json` type (`SQL_SS_JSON`, -157): `SQLSRV_SQLTYPE_JSON` or `SQLSRV_SQLTYPE_JSON(n)` in parameter arrays. The `n` is in UTF-16 code units and is validated like `SQLSRV_SQLTYPE_NVARCHAR(n)` (1 to 4000, or `'max'`); `json` input parameters are always sent with an unlimited size. The type is never inferred from PHP values, and explicit `json` parameters are never retried as text: ODBC drivers without `json` support return their error (`HY004`). Output and input/output `json` parameters are rejected (-136). Inferred string binding and `FOR JSON` results are unchanged.
+
 ### Changed
 - Both drivers retain access-token buffers for pooled connections until the pooled ODBC environment is released on Windows, or until process exit on Linux and macOS where unixODBC shared pools can outlive environment handles. Long-running workers that use many distinct tokens will retain more memory. Connection options and pool matching are unchanged.
 - Both drivers use native-owned parameter buffers and indicators independent of PHP parameter lifetimes, adding copying and memory overhead. Failed binding resets retire the statement; an unreleasable statement handle also prevents further native operations on its connection. Unresolved native storage is retained until safe release or process exit, so repeated cleanup failures can accumulate memory in long-running workers.
