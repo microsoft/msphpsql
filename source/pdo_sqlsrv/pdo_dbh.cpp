@@ -1937,6 +1937,7 @@ void validate_stmt_options( _Inout_ sqlsrv_context& ctx, _Inout_ zval* stmt_opti
             size_t int_key = static_cast<size_t>(-1);
             zend_string *key = NULL;
             zval* data = NULL;
+            zval* cursor_scroll_type = NULL;
 
 #pragma warning(push)
 #pragma warning(disable: 4127) // conditional expression is constant - from ZEND_HASH_FOREACH macro
@@ -1947,9 +1948,19 @@ void validate_stmt_options( _Inout_ sqlsrv_context& ctx, _Inout_ zval* stmt_opti
                     throw core::CoreException();
                 }
 
+                // The scroll type is validated against the cursor mode, so apply it after PDO::ATTR_CURSOR.
+                if( int_key == SQLSRV_ATTR_CURSOR_SCROLL_TYPE ) {
+                    cursor_scroll_type = data;
+                    continue;
+                }
+
                 add_stmt_option_key( ctx, int_key, pdo_stmt_options_ht, data );
             } ZEND_HASH_FOREACH_END();
 #pragma warning(pop)
+
+            if( cursor_scroll_type ) {
+                add_stmt_option_key( ctx, SQLSRV_ATTR_CURSOR_SCROLL_TYPE, pdo_stmt_options_ht, cursor_scroll_type );
+            }
         }
     }
     catch( core::CoreException& ) {
