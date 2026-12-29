@@ -116,6 +116,7 @@ inline pdo_param_type sql_type_to_pdo_type( _In_ SQLSMALLINT sql_type )
         case SQL_SS_UDT:
         case SQL_SS_VARIANT:
         case SQL_SS_XML:
+        case SQL_SS_JSON:
         case SQL_TYPE_DATE:
         case SQL_TYPE_TIMESTAMP:
         case SQL_VARBINARY:
@@ -1053,7 +1054,7 @@ pdo_sqlsrv_param_metadata parse_parameter_metadata(pdo_sqlsrv_stmt* stmt, zval* 
         zend_long number = Z_LVAL_P(option);
         switch (key) {
             case SQLSRV_PARAM_DECLARED_STR_TYPE:
-                if (number != SQL_VARCHAR && number != SQL_WVARCHAR) {
+                if (number != SQL_VARCHAR && number != SQL_WVARCHAR && number != SQL_SS_JSON) {
                     THROW_PDO_ERROR(stmt, PDO_SQLSRV_ERROR_INVALID_PARAM_METADATA);
                 }
                 result.declaration.sql_type = static_cast<SQLSMALLINT>(number);
@@ -1075,7 +1076,7 @@ pdo_sqlsrv_param_metadata parse_parameter_metadata(pdo_sqlsrv_stmt* stmt, zval* 
         }
     }
     zend_long limit = result.declaration.sql_type == SQL_WVARCHAR ? 4000 : 8000;
-    if (!has_type || !has_length || (length != -1 && (length < 1 || length > limit))) {
+    if (!has_type || !has_length || (length != -1 && (result.declaration.sql_type == SQL_SS_JSON || length < 1 || length > limit))) {
         THROW_PDO_ERROR(stmt, PDO_SQLSRV_ERROR_INVALID_PARAM_METADATA);
     }
     result.declaration.size = length == -1 ? SQL_SERVER_MAX_TYPE_SIZE : static_cast<SQLULEN>(length);
@@ -1798,6 +1799,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                     }
 
                     sqlsrv_string_declaration* declaration = metadata == NULL ? NULL : &metadata->declaration;
+                    if (declaration != NULL && declaration->sql_type == SQL_SS_JSON && direction != SQL_PARAM_INPUT) {
+                        THROW_PDO_ERROR(driver_stmt, SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY);
+                    }
                     zval* value = &param->parameter;
                     ZVAL_DEREF(value);
                     bool string_input = direction == SQL_PARAM_INPUT &&
@@ -1919,6 +1923,7 @@ sqlsrv_phptype pdo_sqlsrv_stmt::sql_type_to_php_type( _In_ SQLINTEGER sql_type, 
         case SQL_LONGVARCHAR:
         case SQL_WLONGVARCHAR:
         case SQL_SS_XML:
+        case SQL_SS_JSON:
         case SQL_SS_VARIANT:
             sqlsrv_phptype.typeinfo.type = SQLSRV_PHPTYPE_STRING;
             break;
