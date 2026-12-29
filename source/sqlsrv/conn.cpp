@@ -80,6 +80,14 @@ struct batch_error_continue_func
     }
 };
 
+struct json_result_mode_func
+{
+    static void func(connection_option const* /*option*/, _In_ zval* value, _Inout_ sqlsrv_conn* conn, std::string& /*conn_str*/)
+    {
+        conn->json_result_mode = core_sqlsrv_json_result_mode(*conn, value);
+    }
+};
+
 
 struct conn_char_set_func {
 
@@ -244,6 +252,7 @@ namespace SSStmtOptionNames {
     const char FORMAT_DECIMALS[] = "FormatDecimals";
     const char DECIMAL_PLACES[] = "DecimalPlaces";
     const char DATA_CLASSIFICATION[] = "DataClassification";
+    const char JSON_RESULT_MODE[] = "JsonResultMode";
 }
 
 namespace SSConnOptionNames {
@@ -289,6 +298,7 @@ const char WSID[] = "WSID";
 const char WorkstationID[] = "WorkstationID";
 const char ComputePool[] = "ComputePool";
 const char HostNameInCertificate[] = "HostNameInCertificate";
+const char JsonResultMode[] = "JsonResultMode";
 
 }
 
@@ -298,6 +308,7 @@ enum SS_CONN_OPTIONS {
     SS_CONN_OPTION_BATCH_ERROR_CONTINUE,
     SS_CONN_OPTION_FORMAT_DECIMALS,
     SS_CONN_OPTION_DECIMAL_PLACES,
+    SS_CONN_OPTION_JSON_RESULT_MODE,
 };
 
 //List of all statement options supported by this driver
@@ -349,6 +360,12 @@ const stmt_option SS_STMT_OPTS[] = {
         sizeof( SSStmtOptionNames::DATA_CLASSIFICATION ),
         SQLSRV_STMT_OPTION_DATA_CLASSIFICATION,
         std::unique_ptr<stmt_option_data_classification>( new stmt_option_data_classification )
+    },
+    {
+        SSStmtOptionNames::JSON_RESULT_MODE,
+        sizeof( SSStmtOptionNames::JSON_RESULT_MODE ),
+        SQLSRV_STMT_OPTION_JSON_RESULT_MODE,
+        std::unique_ptr<stmt_option_json_result_mode>( new stmt_option_json_result_mode )
     },
     { NULL, 0, SQLSRV_STMT_OPTION_INVALID, std::unique_ptr<stmt_option_functor>{} },
 };
@@ -670,6 +687,15 @@ const connection_option SS_CONN_OPTS[] = {
         sizeof( SSConnOptionNames::DecimalPlaces),
         CONN_ATTR_INT,
         decimal_places_func::func
+    },
+    {
+        SSConnOptionNames::JsonResultMode,
+        sizeof( SSConnOptionNames::JsonResultMode ),
+        SS_CONN_OPTION_JSON_RESULT_MODE,
+        SSConnOptionNames::JsonResultMode,
+        sizeof( SSConnOptionNames::JsonResultMode ),
+        CONN_ATTR_MIXED,
+        json_result_mode_func::func
     },
     {
         SSConnOptionNames::ComputePool,

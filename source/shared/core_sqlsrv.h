@@ -1152,10 +1152,19 @@ struct col_encryption_option {
 // this is the resource structure returned when a connection is made.
 #include "core_bindings.h"
 
+// How values of native JSON columns are returned when the caller does not request a type.
+// The numeric values are part of the public API (SQLSRV_JSON_RESULT_*).
+enum SQLSRV_JSON_RESULT_MODE {
+    SQLSRV_JSON_RESULT_TEXT = 0,      // JSON text, unchanged from earlier releases (default)
+    SQLSRV_JSON_RESULT_ARRAY = 1,     // decoded; JSON objects become associative arrays
+    SQLSRV_JSON_RESULT_OBJECT = 2,    // decoded; JSON objects become stdClass instances
+};
+
 struct sqlsrv_conn : public sqlsrv_context {
 
     // instance variables
     SERVER_VERSION server_version;  // version of the server that we're connected to
+    SQLSRV_JSON_RESULT_MODE json_result_mode = SQLSRV_JSON_RESULT_TEXT;   // inherited by statements
 
     col_encryption_option ce_option;    // holds the details of what are required to enable column encryption
     ODBC_DRIVER driver_version;         // version of ODBC driver
@@ -1199,6 +1208,7 @@ enum SQLSRV_STMT_OPTIONS {
    SQLSRV_STMT_OPTION_FORMAT_DECIMALS,
    SQLSRV_STMT_OPTION_DECIMAL_PLACES,
    SQLSRV_STMT_OPTION_DATA_CLASSIFICATION,
+   SQLSRV_STMT_OPTION_JSON_RESULT_MODE,
 
    // Driver specific connection options
    SQLSRV_STMT_OPTION_DRIVER_SPECIFIC = 1000,
@@ -1404,6 +1414,11 @@ struct stmt_option_decimal_places : public stmt_option_functor {
 };
 
 struct stmt_option_data_classification : public stmt_option_functor {
+
+    virtual void operator()( _Inout_ sqlsrv_stmt* stmt, stmt_option const* opt, _In_ zval* value_z );
+};
+
+struct stmt_option_json_result_mode : public stmt_option_functor {
 
     virtual void operator()( _Inout_ sqlsrv_stmt* stmt, stmt_option const* opt, _In_ zval* value_z );
 };
@@ -1805,6 +1820,7 @@ struct sqlsrv_stmt : public sqlsrv_context {
     bool format_decimals;                 // false by default but the user can set this to true to add the missing leading zeroes and/or control number of decimal digits to show
     short decimal_places;                 // indicates number of decimals shown in fetched results (-1 by default, which means no change to number of decimal digits)
     bool data_classification;             // false by default but the user can set this to true to retrieve data classification sensitivity metadata
+    SQLSRV_JSON_RESULT_MODE json_result_mode;   // inherited from the connection; how native JSON columns are returned by default
 
     bool send_streams_at_exec;            // send all stream data right after execution before returning
     zval field_cache;                     // cache for a single row of fields, to allow multiple and out of order retrievals
@@ -1917,6 +1933,9 @@ void core_sqlsrv_set_buffered_query_limit( _Inout_ sqlsrv_stmt* stmt, _In_ zval*
 void core_sqlsrv_set_buffered_query_limit( _Inout_ sqlsrv_stmt* stmt, _In_ SQLLEN limit );
 void core_sqlsrv_set_decimal_places(_Inout_ sqlsrv_stmt* stmt, _In_ zval* value_z);
 void core_sqlsrv_sensitivity_metadata( _Inout_ sqlsrv_stmt* stmt );
+
+// Validates a JSON result mode supplied by the user, throwing SQLSRV_ERROR_INVALID_JSON_RESULT_MODE if invalid.
+SQLSRV_JSON_RESULT_MODE core_sqlsrv_json_result_mode( _Inout_ sqlsrv_context& ctx, _In_ zval* value_z );
 
 //*********************************************************************************************************************************
 // Result Set
@@ -2172,6 +2191,7 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_STATEMENT_RETIRED,
     SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
     SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
+    SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
 
     // Driver specific error codes starts from here.
     SQLSRV_ERROR_DRIVER_SPECIFIC = 1000,
