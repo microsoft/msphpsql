@@ -3880,6 +3880,10 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
             read_catalog_columns(returned_schema, sizeof(returned_schema));
         }
 
+        CHECK_CUSTOM_ERROR(tvp_columns.empty() && catalog_columns.empty(), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
+
         if (!catalog_columns.empty()) {
             CHECK_CUSTOM_ERROR(!tvp_columns.empty() && tvp_columns.rbegin()->first >= catalog_columns.size(),
                 stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
@@ -3892,8 +3896,13 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
             }
             for (size_t i = 0; i < catalog_columns.size(); i++) {
                 SQLUSMALLINT pos = static_cast<SQLUSMALLINT>(i);
-                if (!catalog_columns[i] || tvp_columns.count(pos) != 0) {
+                if (tvp_columns.count(pos) != 0) {
                     continue;
+                }
+                // Only a column the catalog identifies as json is described here; never bind around any other gap.
+                CHECK_CUSTOM_ERROR(!catalog_columns[i], stmt, SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
+                    param_pos + 1, static_cast<int>(i) + 1, NULL) {
+                    throw core::CoreException();
                 }
                 sqlsrv_malloc_auto_ptr<sqlsrv_param_tvp> param_ptr;
                 param_ptr = new (sqlsrv_malloc(sizeof(sqlsrv_param_tvp))) sqlsrv_param_tvp(pos, tvp_encoding, SQL_SS_JSON, 0, 0, this);
@@ -3903,11 +3912,7 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
             }
         }
 
-        CHECK_CUSTOM_ERROR(tvp_columns.empty(), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
-            throw core::CoreException();
-        }
-
-        // Never bind around a gap left after recovering json columns.
+        // Without catalog columns, never bind around a gap in the described ordinals.
         SQLUSMALLINT expected = 0;
         for (const auto& column : tvp_columns) {
             CHECK_CUSTOM_ERROR(column.first != expected, stmt, SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
