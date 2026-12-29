@@ -12,6 +12,7 @@ if (!extension_loaded('sqlsrv') || !extension_loaded('pdo_sqlsrv') ||
 <?php
 require 'json_input_modules.inc';
 $modules = findSqlsrvModules();
+$pdo = findSharedPdoModule();
 $code = <<<'PHP'
 use Microsoft\SqlServer\Json;
 
@@ -22,6 +23,9 @@ PHP;
 
 foreach ([['sqlsrv', 'pdo_sqlsrv'], ['pdo_sqlsrv', 'sqlsrv'], ['sqlsrv'], ['pdo_sqlsrv']] as $order) {
     $command = [PHP_BINARY, '-n', '-d', 'extension_dir=' . ini_get('extension_dir')];
+    if ($pdo !== null && in_array('pdo_sqlsrv', $order)) {
+        array_push($command, '-d', 'extension=' . $pdo);
+    }
     foreach ($order as $extension) {
         array_push($command, '-d', 'extension=' . $modules[$extension]);
     }

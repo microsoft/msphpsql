@@ -824,11 +824,21 @@ ZEND_NAMED_FUNCTION(sqlsrv_json_input_to_string)
     }
 
     // Keep string conversion from changing the caller's json_last_error().
+    // PHP 8.6 replaced the JSON error_code global with error_details.
+#if PHP_VERSION_ID >= 80600
+    const php_json_error_details saved_error = JSON_G(error_details);
+#else
     const php_json_error_code saved_error = JSON_G(error_code);
+#endif
     smart_str buf = {};
     php_json_encode_ex(&buf, value_z, 0, PHP_JSON_PARSER_DEFAULT_DEPTH);
+#if PHP_VERSION_ID >= 80600
+    const php_json_error_code error = JSON_G(error_details).code;
+    JSON_G(error_details) = saved_error;
+#else
     const php_json_error_code error = JSON_G(error_code);
     JSON_G(error_code) = saved_error;
+#endif
 
     if (EG(exception) || error != PHP_JSON_ERROR_NONE) {
         smart_str_free(&buf);

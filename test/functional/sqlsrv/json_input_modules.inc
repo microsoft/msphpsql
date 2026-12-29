@@ -38,3 +38,24 @@ function findSqlsrvModules()
     }
     return $found;
 }
+
+// pdo_sqlsrv needs PDO; return its module path when PDO is shared rather than built in.
+function findSharedPdoModule()
+{
+    if (is_readable('/proc/self/maps')) {
+        foreach (file('/proc/self/maps') as $line) {
+            $fields = preg_split('/\s+/', trim($line), 6);
+            $path = $fields[5] ?? '';
+            if (preg_match('~(?:^|/)pdo\.so$~', $path) && is_file($path)) {
+                return $path;
+            }
+        }
+    }
+    foreach (['pdo.so', 'php_pdo.dll'] as $file) {
+        $path = ini_get('extension_dir') . DIRECTORY_SEPARATOR . $file;
+        if (is_file($path)) {
+            return $path;
+        }
+    }
+    return null;
+}
