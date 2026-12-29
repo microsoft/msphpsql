@@ -68,6 +68,7 @@ extern sqlsrv_attr_pdo_constant pdo_attr_constants[];
 
 static zend_module_dep pdo_sqlsrv_depends[] = {
     ZEND_MOD_REQUIRED("pdo")
+    ZEND_MOD_REQUIRED("json")
     {NULL, NULL, NULL}
 };
 
@@ -166,6 +167,7 @@ PHP_MINIT_FUNCTION(pdo_sqlsrv)
 
     // retrieve the handles for the environments
     core_sqlsrv_minit( &g_pdo_henv_cp, &g_pdo_henv_ncp, pdo_sqlsrv_handle_env_error, "PHP_MINIT_FUNCTION for pdo_sqlsrv" );
+    core_sqlsrv_register_json_class();
 
     }
     catch( ... ) {

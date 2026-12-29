@@ -20,6 +20,20 @@
 //---------------------------------------------------------------------------------------------------------------------------------
 
 #include "core_sqlsrv.h"
+#include "zend_exceptions.h"
+#include "zend_interfaces.h"
+#include "zend_smart_str.h"
+
+extern "C" {
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4100 4127 4146 4244 4267 4456 4457 4706)
+#endif
+#include "ext/json/php_json.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+}
 
 #ifdef _WIN32
 #include <windows.h>
@@ -744,3 +758,129 @@ namespace data_classification {
         columns_sensitivity.clear();
     }
 } // namespace data_classification
+
+namespace {
+
+const char JSON_INPUT_CLASS_NAME[] = "Microsoft\\SqlServer\\Json";
+const char JSON_INPUT_CLASS_KEY[] = "microsoft\\sqlserver\\json";
+const char JSON_INPUT_VALUE_NAME[] = "value";
+zend_class_entry* json_exception_ce = NULL;
+
+const char* json_encode_failure_reason(php_json_error_code error)
+{
+    switch (error) {
+    case PHP_JSON_ERROR_DEPTH:
+        return "Maximum stack depth exceeded";
+    case PHP_JSON_ERROR_UTF8:
+        return "Malformed UTF-8 characters, possibly incorrectly encoded";
+    case PHP_JSON_ERROR_RECURSION:
+        return "Recursion detected";
+    case PHP_JSON_ERROR_INF_OR_NAN:
+        return "Inf and NaN cannot be JSON encoded";
+    case PHP_JSON_ERROR_UNSUPPORTED_TYPE:
+        return "Type is not supported";
+    case PHP_JSON_ERROR_NON_BACKED_ENUM:
+        return "Non-backed enums have no default serialization";
+    default:
+        return "Unknown error";
+    }
+}
+
+ZEND_NAMED_FUNCTION(sqlsrv_json_input_construct)
+{
+    zval* value_z = NULL;
+    SQLSRV_UNUSED(return_value);
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "z", &value_z) == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    zend_update_property(Z_OBJCE_P(ZEND_THIS), Z_OBJ_P(ZEND_THIS), JSON_INPUT_VALUE_NAME, sizeof(JSON_INPUT_VALUE_NAME) - 1, value_z);
+}
+
+ZEND_NAMED_FUNCTION(sqlsrv_json_input_serialize)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    zval rv;
+    zval* value_z = zend_read_property(Z_OBJCE_P(ZEND_THIS), Z_OBJ_P(ZEND_THIS), JSON_INPUT_VALUE_NAME, sizeof(JSON_INPUT_VALUE_NAME) - 1, 0, &rv);
+    if (EG(exception)) {
+        RETURN_THROWS();
+    }
+    RETURN_COPY_DEREF(value_z);
+}
+
+ZEND_NAMED_FUNCTION(sqlsrv_json_input_to_string)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    zval rv;
+    zval* value_z = zend_read_property(Z_OBJCE_P(ZEND_THIS), Z_OBJ_P(ZEND_THIS), JSON_INPUT_VALUE_NAME, sizeof(JSON_INPUT_VALUE_NAME) - 1, 0, &rv);
+    if (EG(exception)) {
+        RETURN_THROWS();
+    }
+
+    // Keep string conversion from changing the caller's json_last_error().
+    const php_json_error_code saved_error = JSON_G(error_code);
+    smart_str buf = {};
+    php_json_encode_ex(&buf, value_z, 0, PHP_JSON_PARSER_DEFAULT_DEPTH);
+    const php_json_error_code error = JSON_G(error_code);
+    JSON_G(error_code) = saved_error;
+
+    if (EG(exception) || error != PHP_JSON_ERROR_NONE) {
+        smart_str_free(&buf);
+        if (!EG(exception)) {
+            zend_throw_exception(json_exception_ce, json_encode_failure_reason(error), error);
+        }
+        RETURN_THROWS();
+    }
+
+    smart_str_0(&buf);
+    RETURN_STR(buf.s);
+}
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_json_input_construct, 0, 0, 1)
+    ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_json_input_serialize, 0, 0, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_json_input_to_string, 0, 0, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+const zend_function_entry json_input_methods[] = {
+    ZEND_FENTRY(__construct, sqlsrv_json_input_construct, arginfo_json_input_construct, ZEND_ACC_PUBLIC)
+    ZEND_FENTRY(jsonSerialize, sqlsrv_json_input_serialize, arginfo_json_input_serialize, ZEND_ACC_PUBLIC)
+    ZEND_FENTRY(__toString, sqlsrv_json_input_to_string, arginfo_json_input_to_string, ZEND_ACC_PUBLIC)
+    ZEND_FE_END
+};
+
+} // namespace
+
+void core_sqlsrv_register_json_class( void )
+{
+    // Only the first extension to start registers the shared class.
+    if (zend_hash_str_exists(CG(class_table), JSON_INPUT_CLASS_KEY, sizeof(JSON_INPUT_CLASS_KEY) - 1)) {
+        return;
+    }
+
+    zend_class_entry ce;
+    INIT_CLASS_ENTRY(ce, JSON_INPUT_CLASS_NAME, json_input_methods);
+    zend_class_entry* json_ce = zend_register_internal_class_ex(&ce, NULL);
+    json_ce->ce_flags |= ZEND_ACC_FINAL | ZEND_ACC_NO_DYNAMIC_PROPERTIES;
+    zend_class_implements(json_ce, 2, php_json_serializable_ce, zend_ce_stringable);
+
+    zval default_z;
+    ZVAL_UNDEF(&default_z);
+    zend_string* name = zend_string_init_interned(JSON_INPUT_VALUE_NAME, sizeof(JSON_INPUT_VALUE_NAME) - 1, 1);
+    zend_declare_typed_property(json_ce, name, &default_z, ZEND_ACC_PUBLIC | ZEND_ACC_READONLY, NULL,
+                                (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ANY));
+    zend_string_release(name);
+
+    // The required json module registers JsonException before either driver starts.
+    json_exception_ce = static_cast<zend_class_entry*>(zend_hash_str_find_ptr(CG(class_table), "jsonexception", sizeof("jsonexception") - 1));
+}

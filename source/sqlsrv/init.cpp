@@ -240,9 +240,16 @@ zend_function_entry sqlsrv_functions[] = {
 // the structure returned to Zend that exposes the extension to the Zend engine.
 // this structure is defined in zend_modules.h in the PHP sources
 
+static const zend_module_dep sqlsrv_depends[] = {
+    ZEND_MOD_REQUIRED("json")
+    ZEND_MOD_END
+};
+
 zend_module_entry g_sqlsrv_module_entry = 
 {
-    STANDARD_MODULE_HEADER,
+    STANDARD_MODULE_HEADER_EX,
+    NULL,
+    sqlsrv_depends,
     "sqlsrv", 
     sqlsrv_functions,                   // exported function table
     // initialization and shutdown functions
@@ -593,6 +600,7 @@ PHP_MINIT_FUNCTION(sqlsrv)
     try {
         // retrieve the handles for the environments
         core_sqlsrv_minit( &g_ss_henv_cp, &g_ss_henv_ncp, ss_error_handler, "PHP_MINIT_FUNCTION for sqlsrv" );
+        core_sqlsrv_register_json_class();
     }
 
     catch( core::CoreException& ) {
