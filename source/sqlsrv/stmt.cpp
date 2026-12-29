@@ -2210,7 +2210,7 @@ void type_and_size_calc( INTERNAL_FUNCTION_PARAMETERS, _In_ int type )
 #if SIZEOF_ZEND_LONG == 8
     // Extended JSON sizes use the upper word and leave the inline size field zero.
     if( type == SQL_SS_JSON && size > static_cast<zend_long>(SQLSRV_JSON_INLINE_MAX_UNITS) ) {
-        sql_type.value |= size << 32;
+        sql_type.value |= static_cast<zend_long>(size) << 32;
     } else
 #endif
     {
