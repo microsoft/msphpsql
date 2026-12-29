@@ -576,6 +576,9 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
             sql_type = declaration->sql_type;
             column_size = declaration->size;
         }
+        CHECK_CUSTOM_ERROR(direction != SQL_PARAM_INPUT && sql_type == SQL_SS_JSON, stmt, SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY) {
+            throw core::CoreException();
+        }
         if (param_ptr == NULL) {
             sqlsrv_malloc_auto_ptr<sqlsrv_param> new_param;
             if (direction == SQL_PARAM_INPUT) {
