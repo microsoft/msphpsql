@@ -575,7 +575,10 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
     try {
         if (declaration != NULL) {
             sql_type = declaration->sql_type;
-            column_size = declaration->size;
+            // For JSON outputs the declaration selects the type; the binding supplies the capacity.
+            if (direction == SQL_PARAM_INPUT || sql_type != SQL_SS_JSON) {
+                column_size = declaration->size;
+            }
         }
         CHECK_CUSTOM_ERROR(direction != SQL_PARAM_INPUT && sql_type == SQL_SS_JSON &&
             (php_out_type != SQLSRV_PHPTYPE_STRING || column_size == 0 || column_size > SQLSRV_JSON_OUTPUT_MAX_UNITS),
@@ -625,6 +628,9 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
             param_ptr->encoding = encoding;
             param_ptr->decimal_digits = decimal_digits;
             param_ptr->declaration_overridden = declaration != NULL;
+            if (direction != SQL_PARAM_INPUT) {
+                param_ptr->direction = direction;
+            }
         }
 
         bool result = param_ptr->prepare_param(param_ref, param_z);

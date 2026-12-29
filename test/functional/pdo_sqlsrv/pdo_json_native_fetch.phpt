@@ -90,7 +90,7 @@ foreach ($conn->query("SELECT j FROM $table WHERE id = 10 ORDER BY seq")->fetchA
 }
 echo "stored: ", implode(' ', $stored), "\n";
 
-// json declarations are MAX-only, input-only string declarations
+// The JSON declaration length remains MAX-only.
 foreach (array(1, 100, 8000) as $length) {
     try {
         $stmt = $conn->prepare("SELECT ?");
@@ -100,17 +100,6 @@ foreach (array(1, 100, 8000) as $length) {
         echo "length $length: ACCEPTED\n";
     } catch (PDOException $e) {
         echo "length $length: ", $e->errorInfo[1], "\n";
-    }
-}
-foreach (array('output' => PDO::PARAM_STR, 'input/output' => PDO::PARAM_STR | PDO::PARAM_INPUT_OUTPUT) as $direction => $type) {
-    $value = '{}';
-    try {
-        $stmt = $conn->prepare("SELECT ?");
-        $stmt->bindParam(1, $value, $type, 100, $json);
-        $stmt->execute();
-        echo "$direction: ACCEPTED\n";
-    } catch (PDOException $e) {
-        echo "$direction: ", $e->errorInfo[1], "\n";
     }
 }
 
@@ -135,5 +124,3 @@ stored: '{"step":1}' '[2]' NULL
 length 1: -108
 length 100: -108
 length 8000: -108
-output: -115
-input/output: -115

@@ -1799,8 +1799,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                     }
 
                     sqlsrv_string_declaration* declaration = metadata == NULL ? NULL : &metadata->declaration;
-                    if (declaration != NULL && declaration->sql_type == SQL_SS_JSON && direction != SQL_PARAM_INPUT) {
-                        THROW_PDO_ERROR(driver_stmt, SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY);
+                    bool json_output = direction != SQL_PARAM_INPUT && declaration != NULL && declaration->sql_type == SQL_SS_JSON;
+                    if (json_output && (php_out_type != SQLSRV_PHPTYPE_STRING || column_size > 4000)) {
+                        THROW_PDO_ERROR(driver_stmt, SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID, param->paramno + 1, NULL);
                     }
                     zval* value = &param->parameter;
                     ZVAL_DEREF(value);
@@ -1808,7 +1809,9 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
                         (pdo_type == PDO_PARAM_STR || pdo_type == PDO_PARAM_NULL) &&
                         (Z_TYPE_P(value) == IS_STRING || Z_TYPE_P(value) == IS_NULL) &&
                         encoding != SQLSRV_ENCODING_BINARY;
-                    if (declaration != NULL && (!string_input || driver_stmt->conn->ce_option.enabled ||
+                    bool string_output = json_output && encoding != SQLSRV_ENCODING_BINARY;
+                    if (declaration != NULL && ((!string_input && !string_output) ||
+                        driver_stmt->conn->ce_option.enabled ||
                         stmt->supports_placeholders == PDO_PLACEHOLDER_NONE)) {
                         THROW_PDO_ERROR(driver_stmt, PDO_SQLSRV_ERROR_PARAM_METADATA_UNSUPPORTED);
                     }
