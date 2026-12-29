@@ -1553,6 +1553,7 @@ void stmt_option_json_result_mode:: operator()( _Inout_ sqlsrv_stmt* stmt, stmt_
 
 SQLSRV_JSON_RESULT_MODE core_sqlsrv_json_result_mode( _Inout_ sqlsrv_context& ctx, _In_ zval* value_z )
 {
+    ZVAL_DEREF( value_z );
     zend_long mode = ( Z_TYPE_P( value_z ) == IS_LONG ) ? Z_LVAL_P( value_z ) : -1;
 
     CHECK_CUSTOM_ERROR( mode != SQLSRV_JSON_RESULT_TEXT && mode != SQLSRV_JSON_RESULT_ARRAY && mode != SQLSRV_JSON_RESULT_OBJECT,

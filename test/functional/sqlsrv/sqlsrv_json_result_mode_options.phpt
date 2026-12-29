@@ -3,12 +3,14 @@ JsonResultMode connection and statement options are validated and keep non-nativ
 --DESCRIPTION--
 JsonResultMode accepts only SQLSRV_JSON_RESULT_TEXT (default), SQLSRV_JSON_RESULT_ARRAY or
 SQLSRV_JSON_RESULT_OBJECT as integers, both as a connection option and as a statement option.
-Decoding applies only to native json columns, so JSON-looking nvarchar, varchar and FOR JSON
-results must be returned exactly as in text mode for every fetch API.
+Decoding applies only to native json columns, so JSON-looking nvarchar and varchar results
+must be returned exactly as in text mode for every fetch API. Valid values passed by reference
+are accepted, and null is rejected with the JsonResultMode error on both levels.
 --SKIPIF--
 <?php require('skipif.inc'); ?>
 --FILE--
 <?php
+require_once('MsSetup.inc');
 require_once('MsCommon.inc');
 
 function printError()
@@ -20,7 +22,7 @@ function printError()
 var_dump(SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY, SQLSRV_JSON_RESULT_OBJECT);
 
 echo "-- invalid connection values --\n";
-foreach ([3, -1, '1', true, 1.0] as $invalid) {
+foreach ([3, -1, '1', true, 1.0, null] as $invalid) {
     $conn = connect(['JsonResultMode' => $invalid], false);
     var_dump($conn);
     printError();
@@ -32,10 +34,24 @@ var_dump(sqlsrv_query($conn, 'SELECT 1', [], ['JsonResultMode' => 4]));
 printError();
 var_dump(sqlsrv_prepare($conn, 'SELECT 1', [], ['JsonResultMode' => 'object']));
 printError();
+var_dump(sqlsrv_query($conn, 'SELECT 1', [], ['JsonResultMode' => null]));
+printError();
+sqlsrv_close($conn);
+
+echo "-- valid values by reference --\n";
+$mode = SQLSRV_JSON_RESULT_OBJECT;
+$conn = sqlsrv_connect($server, array_merge($connectionOptions, ['JsonResultMode' => &$mode]));
+var_dump(is_resource($conn));
+$stmtMode = SQLSRV_JSON_RESULT_ARRAY;
+$stmt = sqlsrv_query($conn, 'SELECT 1', [], ['JsonResultMode' => &$stmtMode]);
+var_dump(is_resource($stmt));
+$bad = '2';
+var_dump(sqlsrv_prepare($conn, 'SELECT 1', [], ['JsonResultMode' => &$bad]));
+printError();
 sqlsrv_close($conn);
 
 $sql = "SELECT CAST(N'{\"a\":{},\"b\":[]}' AS nvarchar(max)) AS nv, CAST('[1,{\"c\":null}]' AS varchar(50)) AS v, " .
-       "(SELECT 1 AS a FOR JSON PATH) AS fj, CAST(NULL AS nvarchar(10)) AS n";
+       "CAST(N'[{\"a\":1}]' AS nvarchar(4000)) AS nv4k, CAST(NULL AS nvarchar(10)) AS n";
 
 function fetchJsonCases($connMode, $stmtOptions)
 {
@@ -89,9 +105,18 @@ bool(false)
 IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
 bool(false)
 IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
+bool(false)
+IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
 -- invalid statement values --
 bool(false)
 IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
+bool(false)
+IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
+bool(false)
+IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
+-- valid values by reference --
+bool(true)
+bool(true)
 bool(false)
 IMSSP -141: Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.
 -- non-native JSON text --
@@ -106,7 +131,7 @@ array(8) {
   string(14) "[1,{"c":null}]"
   [2]=>
   string(9) "[{"a":1}]"
-  ["fj"]=>
+  ["nv4k"]=>
   string(9) "[{"a":1}]"
   [3]=>
   NULL

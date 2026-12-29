@@ -1607,6 +1607,12 @@ void validate_conn_options( _Inout_ sqlsrv_context& ctx, _In_ zval* user_options
                 int type = HASH_KEY_NON_EXISTENT;
                 type = key ? HASH_KEY_IS_STRING : HASH_KEY_IS_LONG;
 
+                // JsonResultMode reports every invalid value, including null, with its own error.
+                if( key != NULL && ZSTR_LEN( key ) + 1 == sizeof( SSConnOptionNames::JsonResultMode ) &&
+                    !stricmp( ZSTR_VAL( key ), SSConnOptionNames::JsonResultMode )) {
+                    core_sqlsrv_json_result_mode( ctx, data );
+                }
+
                 CHECK_CUSTOM_ERROR(( Z_TYPE_P( data ) == IS_NULL || Z_TYPE_P( data ) == IS_UNDEF ), ctx, SS_SQLSRV_ERROR_INVALID_OPTION,
                                     key ? ZSTR_VAL( key ) : "", NULL) {
                     throw ss::SSException();
