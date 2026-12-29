@@ -6,6 +6,8 @@ Microsoft\SqlServer\Json wraps a PHP value without encoding it until string conv
 <?php
 use Microsoft\SqlServer\Json;
 
+enum Unbacked { case Case; }
+
 $class = new ReflectionClass(Json::class);
 $property = $class->getProperty('value');
 var_dump($class->isFinal() && $property->isPublic() && $property->isReadOnly() && (string) $property->getType() === 'mixed');
@@ -37,6 +39,9 @@ foreach ([
     fn() => $json->other = 1,
     fn() => $class->newInstanceWithoutConstructor()->jsonSerialize(),
     fn() => (string) $class->newInstanceWithoutConstructor(),
+    fn() => new Json(),
+    fn() => $json->jsonSerialize(1),
+    fn() => $json->__toString(1),
 ] as $mutate) {
     try {
         $mutate();
@@ -51,7 +56,9 @@ json_decode('{');
 $previous = json_last_error();
 echo (string) $json, "\n";
 var_dump(json_last_error() === $previous);
-foreach ([NAN, "\xB1", fopen('php://memory', 'r')] as $value) {
+$recursive = new stdClass();
+$recursive->self = $recursive;
+foreach ([NAN, "\xB1", fopen('php://memory', 'r'), $recursive, Unbacked::Case] as $value) {
     try {
         json_encode($value, JSON_THROW_ON_ERROR);
     } catch (JsonException $expected) {
@@ -87,8 +94,13 @@ Cannot modify readonly property Microsoft\SqlServer\Json::$value
 Cannot create dynamic property Microsoft\SqlServer\Json::$other
 Typed property Microsoft\SqlServer\Json::$value must not be accessed before initialization
 Typed property Microsoft\SqlServer\Json::$value must not be accessed before initialization
+Microsoft\SqlServer\Json::__construct() expects exactly 1 argument, 0 given
+Microsoft\SqlServer\Json::jsonSerialize() expects exactly 0 arguments, 1 given
+Microsoft\SqlServer\Json::__toString() expects exactly 0 arguments, 1 given
 int(1)
 1
+bool(true)
+bool(true)
 bool(true)
 bool(true)
 bool(true)
