@@ -1642,6 +1642,7 @@ bool is_a_string_type(_In_ SQLSMALLINT sql_type)
     case SQL_SS_UDT:
     case SQL_GUID:
     case SQL_SS_XML:
+    case SQL_SS_JSON:
     case SQL_CHAR:
     case SQL_WCHAR:
     case SQL_VARCHAR:
@@ -3690,34 +3691,61 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     zval_ptr_dtor(&type_name_z);
     ZVAL_STRINGL(&type_name_z, reinterpret_cast<char*>(type_w.data()), type_w.size() * sizeof(SQLWCHAR));
 
+    // The table type's own columns from sys.columns, in column_id order, flagged when json. SQL Server's
+    // exact-name SQLColumns path omits json columns (and other types it does not describe), so these
+    // identify every ordinal. Listing them needs the same visibility of the table type as SQLColumns:
+    // any permission on the type (VIEW DEFINITION, REFERENCES or EXECUTE; using the TVP itself requires
+    // EXECUTE). Without visibility both return no columns and SQLSRV_ERROR_TVP_FETCH_METADATA is raised.
+    // Results are not cached.
+    std::vector<bool> catalog_columns;
+    std::vector<SQLWCHAR> catalog_type_schema;
+    auto read_catalog_columns = [&](SQLWCHAR* schema_buffer, SQLLEN schema_buffer_size) {
+        SQLINTEGER column_id = 0;
+        SQLINTEGER is_json = 0;
+        SQLLEN cb_schema = 0;
+        SQLLEN cb_column_id = 0;
+        SQLLEN cb_is_json = 0;
+        check_metadata(SQLBindCol(chstmt, 1, SQL_C_WCHAR, schema_buffer, schema_buffer_size, &cb_schema));
+        check_metadata(SQLBindCol(chstmt, 2, SQL_C_SLONG, &column_id, 0, &cb_column_id));
+        check_metadata(SQLBindCol(chstmt, 3, SQL_C_SLONG, &is_json, 0, &cb_is_json));
+        while ((rc = SQLFetch(chstmt)) != SQL_NO_DATA) {
+            check_metadata(rc);
+            CHECK_CUSTOM_ERROR(cb_column_id == SQL_NULL_DATA || cb_is_json == SQL_NULL_DATA ||
+                column_id != static_cast<SQLINTEGER>(catalog_columns.size()) + 1 || column_id > SHRT_MAX ||
+                cb_schema <= 0 || cb_schema >= schema_buffer_size,
+                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+            catalog_type_schema.assign(schema_buffer, schema_buffer + cb_schema / sizeof(SQLWCHAR) + 1);
+            catalog_columns.push_back(is_json != 0);
+        }
+        check_metadata(SQLCloseCursor(chstmt));
+        check_metadata(SQLFreeStmt(chstmt, SQL_UNBIND));
+        check_metadata(SQLFreeStmt(chstmt, SQL_RESET_PARAMS));
+    };
+
     // Resolve unqualified names in the caller's default schema, with SQL Server's dbo fallback.
     // Retain the catalog fallback for procedure calls with a unique non-default table type.
+    // The same round trip lists the type's columns, so unqualified names need no further catalog query.
     std::vector<SQLWCHAR> schema_w;
     if (schema_name) {
         schema_w = to_wide(schema_name);
     }
     else {
-        SQLCHAR query[] = "SELECT SCHEMA_NAME(schema_id) FROM sys.table_types WHERE user_type_id = TYPE_ID(QUOTENAME(?))";
+        SQLCHAR query[] =
+            "SELECT SCHEMA_NAME(tt.schema_id), c.column_id, CASE WHEN c.system_type_id = TYPE_ID('sys.json') THEN 1 ELSE 0 END "
+            "FROM sys.table_types tt JOIN sys.columns c ON c.object_id = tt.type_table_object_id "
+            "WHERE tt.user_type_id = TYPE_ID(QUOTENAME(?)) ORDER BY c.column_id";
         SQLWCHAR resolved_schema[130] = { 0 }; // A sysname has at most 128 UTF-16 code units.
         SQLLEN name_length = SQL_NTS;
-        SQLLEN schema_length = 0;
         check_metadata(SQLPrepare(chstmt, query, SQL_NTS));
         check_metadata(SQLBindParameter(chstmt, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR,
             type_w.size() - 1, 0, type_w.data(), 0, &name_length));
         check_metadata(SQLExecute(chstmt));
-        check_metadata(SQLBindCol(chstmt, 1, SQL_C_WCHAR, resolved_schema, sizeof(resolved_schema), &schema_length));
-        rc = SQLFetch(chstmt);
-        if (rc != SQL_NO_DATA) {
-            check_metadata(rc);
-            CHECK_CUSTOM_ERROR(schema_length <= 0 || schema_length >= static_cast<SQLLEN>(sizeof(resolved_schema)),
-                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
-                throw core::CoreException();
-            }
-            schema_w.assign(resolved_schema, resolved_schema + schema_length / sizeof(SQLWCHAR) + 1);
+        read_catalog_columns(resolved_schema, sizeof(resolved_schema));
+        if (!catalog_columns.empty()) {
+            schema_w = catalog_type_schema;
         }
-        check_metadata(SQLCloseCursor(chstmt));
-        check_metadata(SQLFreeStmt(chstmt, SQL_UNBIND));
-        check_metadata(SQLFreeStmt(chstmt, SQL_RESET_PARAMS));
     }
 
     rc = SQLSetStmtAttr(chstmt, SQL_SOPT_SS_NAME_SCOPE, (SQLPOINTER)SQL_SS_NAME_SCOPE_TABLE_TYPE, SQL_IS_UINTEGER);
@@ -3770,9 +3798,6 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
         while (true) {
             rc = SQLFetch(chstmt);
             if (rc == SQL_NO_DATA) {
-                CHECK_CUSTOM_ERROR(tvp_columns.size() == 0, stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
-                    throw core::CoreException();
-                }
                 break;
             }
             check_metadata(rc);
@@ -3804,14 +3829,85 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
             SQLSRV_ENCODING column_encoding = tvp_encoding;
             sql_type_to_encoding(data_type, &column_encoding);
 
-            param_ptr = new (sqlsrv_malloc(sizeof(sqlsrv_param_tvp))) sqlsrv_param_tvp(pos, column_encoding, data_type, col_size, dec_digits, this);
+            // json input parameters are always bound with an unlimited column size
+            SQLULEN described_size = (data_type == SQL_SS_JSON) ? 0 : static_cast<SQLULEN>(col_size);
+            param_ptr = new (sqlsrv_malloc(sizeof(sqlsrv_param_tvp))) sqlsrv_param_tvp(pos, column_encoding, data_type, described_size, dec_digits, this);
             param_ptr->num_rows = this->num_rows;   // Each column inherits the number of rows from the TVP
 
             tvp_columns[pos] = param_ptr.get();
             param_ptr.transferred();
         }
+        check_metadata(SQLCloseCursor(chstmt));
+        check_metadata(SQLFreeStmt(chstmt, SQL_UNBIND));
 
-        // The catalog procedure can omit columns of types it does not describe; never bind around the gap.
+        // Complete metadata needs no further catalog query. List the type's columns only when they were
+        // not already listed and the described columns cannot account for the TVP: none were described,
+        // their ordinals have a gap, the rows supply more values than were described, or the TVP is empty,
+        // so no row shows how many columns it has.
+        size_t supplied_columns = 0;
+        if (this->num_rows > 0 && param_ptr_z != NULL && Z_TYPE_P(param_ptr_z) == IS_ARRAY) {
+            HashPosition row_pos;
+            zend_hash_internal_pointer_reset_ex(Z_ARRVAL_P(param_ptr_z), &row_pos);
+            zval* first_row = zend_hash_get_current_data_ex(Z_ARRVAL_P(param_ptr_z), &row_pos);
+            if (first_row != NULL) {
+                ZVAL_DEREF(first_row);
+                if (Z_TYPE_P(first_row) == IS_ARRAY) {
+                    supplied_columns = zend_hash_num_elements(Z_ARRVAL_P(first_row));
+                }
+            }
+        }
+        bool metadata_incomplete = tvp_columns.empty() ||
+            static_cast<size_t>(tvp_columns.rbegin()->first) + 1 != tvp_columns.size() ||
+            this->num_rows == 0 || supplied_columns > tvp_columns.size();
+        if (catalog_columns.empty() && metadata_incomplete) {
+            rc = SQLSetStmtAttr(chstmt, SQL_SOPT_SS_NAME_SCOPE, (SQLPOINTER)SQL_SS_NAME_SCOPE_TABLE, SQL_IS_UINTEGER);
+            check_metadata(rc);
+            std::vector<SQLWCHAR> catalog_schema = metadata_schema.empty() ? schema_w : metadata_schema;
+            SQLWCHAR no_schema[1] = { 0 };
+            SQLCHAR columns_query[] =
+                "SELECT SCHEMA_NAME(tt.schema_id), c.column_id, CASE WHEN c.system_type_id = TYPE_ID('sys.json') THEN 1 ELSE 0 END "
+                "FROM sys.table_types tt JOIN sys.columns c ON c.object_id = tt.type_table_object_id "
+                "WHERE tt.user_type_id = TYPE_ID(COALESCE(QUOTENAME(?) + '.', '') + QUOTENAME(?)) ORDER BY c.column_id";
+            SQLLEN catalog_schema_length = catalog_schema.empty() ? SQL_NULL_DATA : SQL_NTS;
+            SQLLEN type_name_length = SQL_NTS;
+            check_metadata(SQLPrepare(chstmt, columns_query, SQL_NTS));
+            check_metadata(SQLBindParameter(chstmt, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR,
+                catalog_schema.empty() ? 1 : catalog_schema.size() - 1, 0,
+                catalog_schema.empty() ? no_schema : catalog_schema.data(), 0, &catalog_schema_length));
+            check_metadata(SQLBindParameter(chstmt, 2, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR,
+                type_w.size() - 1, 0, type_w.data(), 0, &type_name_length));
+            check_metadata(SQLExecute(chstmt));
+            read_catalog_columns(returned_schema, sizeof(returned_schema));
+        }
+
+        if (!catalog_columns.empty()) {
+            CHECK_CUSTOM_ERROR(!tvp_columns.empty() && tvp_columns.rbegin()->first >= catalog_columns.size(),
+                stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+            if (metadata_schema.empty()) {
+                zval_ptr_dtor(&placeholder_z);
+                ZVAL_STRINGL(&placeholder_z, reinterpret_cast<char*>(catalog_type_schema.data()),
+                    catalog_type_schema.size() * sizeof(SQLWCHAR));
+            }
+            for (size_t i = 0; i < catalog_columns.size(); i++) {
+                SQLUSMALLINT pos = static_cast<SQLUSMALLINT>(i);
+                if (!catalog_columns[i] || tvp_columns.count(pos) != 0) {
+                    continue;
+                }
+                sqlsrv_malloc_auto_ptr<sqlsrv_param_tvp> param_ptr;
+                param_ptr = new (sqlsrv_malloc(sizeof(sqlsrv_param_tvp))) sqlsrv_param_tvp(pos, tvp_encoding, SQL_SS_JSON, 0, 0, this);
+                param_ptr->num_rows = this->num_rows;
+                tvp_columns[pos] = param_ptr.get();
+                param_ptr.transferred();
+            }
+        }
+
+        CHECK_CUSTOM_ERROR(tvp_columns.empty(), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
+
+        // Never bind around a gap left after recovering json columns.
         SQLUSMALLINT expected = 0;
         for (const auto& column : tvp_columns) {
             CHECK_CUSTOM_ERROR(column.first != expected, stmt, SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
@@ -3823,8 +3919,6 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     } else {
         THROW_CORE_ERROR(stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL);
     }
-
-    check_metadata(SQLCloseCursor(chstmt));
 }
 
 void sqlsrv_param_tvp::release_data()
