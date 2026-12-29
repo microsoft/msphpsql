@@ -537,6 +537,10 @@ pdo_error PDO_ERRORS[] = {
         SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG,
         { IMSSP, (SQLCHAR*) "The value of input/output json parameter %1!d! is longer than its size in UTF-16 code units.", -118, true }
     },
+    {
+        SQLSRV_ERROR_PARAM_BUFFER_ALLOC,
+        { IMSSP, (SQLCHAR*) "Memory for the buffer of parameter %1!d! could not be allocated.", -119, true }
+    },
 
     { UINT_MAX, {} }
 };
