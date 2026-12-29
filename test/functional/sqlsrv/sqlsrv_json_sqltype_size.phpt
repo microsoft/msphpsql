@@ -2,8 +2,9 @@
 SQLSRV_SQLTYPE_JSON constant and SQLSRV_SQLTYPE_JSON(n) encoding and size validation
 --DESCRIPTION--
 The size of SQLSRV_SQLTYPE_JSON(n) is in UTF-16 code units and is validated like
-SQLSRV_SQLTYPE_NVARCHAR(n). Invalid sizes are rejected before binding, and json
-output parameters are rejected in both forms, so no json-capable server or driver is needed.
+SQLSRV_SQLTYPE_NVARCHAR(n). Invalid sizes are rejected before binding. A json output
+parameter needs a size and a string PHP type, and is rejected before binding without them,
+so no json-capable server or driver is needed.
 --SKIPIF--
 <?php require('skipif.inc'); ?>
 --FILE--
@@ -39,9 +40,12 @@ foreach (array(0, 4001, 8000, -5, '4294967297', 'abc') as $size) {
 }
 
 $out = '';
-foreach (array('SQLSRV_SQLTYPE_JSON' => SQLSRV_SQLTYPE_JSON, 'SQLSRV_SQLTYPE_JSON(100)' => SQLSRV_SQLTYPE_JSON(100)) as $label => $sqltype) {
+$cases = array('SQLSRV_SQLTYPE_JSON' => array(SQLSRV_SQLTYPE_JSON, null),
+               "SQLSRV_SQLTYPE_JSON('max')" => array(SQLSRV_SQLTYPE_JSON('max'), null),
+               'SQLSRV_SQLTYPE_JSON(100) as int' => array(SQLSRV_SQLTYPE_JSON(100), SQLSRV_PHPTYPE_INT));
+foreach ($cases as $label => list($sqltype, $phptype)) {
     foreach (array('output' => SQLSRV_PARAM_OUT, 'input/output' => SQLSRV_PARAM_INOUT) as $direction => $param) {
-        $stmt = sqlsrv_query($conn, "SELECT 1", array(array(&$out, $param, null, $sqltype)));
+        $stmt = sqlsrv_query($conn, "SELECT 1", array(array(&$out, $param, $phptype, $sqltype)));
         $errors = sqlsrv_errors();
         echo "$label $direction: ", $stmt === false ? $errors[0]['code'] : 'ACCEPTED', "\n";
     }
@@ -62,7 +66,9 @@ SQLSRV_SQLTYPE_JSON(8000): -31 An invalid size or precision for parameter 1 was 
 SQLSRV_SQLTYPE_JSON(-5): -31 An invalid size or precision for parameter 1 was specified.
 SQLSRV_SQLTYPE_JSON('4294967297'): -31 An invalid size or precision for parameter 1 was specified.
 SQLSRV_SQLTYPE_JSON('abc'): -31 An invalid size or precision for parameter 1 was specified.
-SQLSRV_SQLTYPE_JSON output: -136
-SQLSRV_SQLTYPE_JSON input/output: -136
-SQLSRV_SQLTYPE_JSON(100) output: -136
-SQLSRV_SQLTYPE_JSON(100) input/output: -136
+SQLSRV_SQLTYPE_JSON output: -31
+SQLSRV_SQLTYPE_JSON input/output: -31
+SQLSRV_SQLTYPE_JSON('max') output: -31
+SQLSRV_SQLTYPE_JSON('max') input/output: -31
+SQLSRV_SQLTYPE_JSON(100) as int output: -138
+SQLSRV_SQLTYPE_JSON(100) as int input/output: -138

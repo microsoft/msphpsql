@@ -1608,7 +1608,8 @@ bool determine_column_size_or_precision( sqlsrv_stmt const* /*stmt*/, _In_ sqlsr
             break;
         case SQL_SS_JSON:
         {
-            // the optional size is validated like nvarchar(n), but json is always bound with an unlimited column size
+            // the optional size is validated like nvarchar(n); json input is bound with an unlimited column size,
+            // and parse_param_array uses the size as the capacity of an output
             int json_size = sqlsrv_type.typeinfo.size;
             if( json_size != SQLSRV_SIZE_MAX_TYPE && ( json_size <= 0 || json_size > ( SQL_SERVER_MAX_FIELD_SIZE >> 1 ))) {
                 *column_size = SQLSRV_INVALID_SIZE;
@@ -2038,6 +2039,13 @@ zval* parse_param_array(_Inout_ ss_sqlsrv_stmt* stmt, _Inout_ HashTable* param_h
 
         sql_type = sqlsrv_sql_type.typeinfo.type;
 
+        if (sql_type == SQL_SS_JSON && direction != SQL_PARAM_INPUT) {
+            // A json output is staged in a buffer of the declared UTF-16 code units, so it needs a bounded size.
+            CHECK_CUSTOM_ERROR(sqlsrv_sql_type.typeinfo.size == SQLSRV_SIZE_MAX_TYPE, stmt, SS_SQLSRV_ERROR_INVALID_PARAMETER_PRECISION, index + 1, NULL) {
+                throw ss::SSException();
+            }
+            column_size = static_cast<SQLULEN>(sqlsrv_sql_type.typeinfo.size);
+        }
         if (direction != SQL_PARAM_INPUT && php_type_param_is_null) {
             sqlsrv_phptype srv_phptype;
             srv_phptype = determine_sqlsrv_php_type(stmt, sql_type, (SQLUINTEGER)column_size, true);

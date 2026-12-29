@@ -280,7 +280,7 @@ void sqlsrv_stmt::retire()
 
 void sqlsrv_stmt::abort_execution(bool preserve_output, bool cancel_native)
 {
-    if (preserve_output) {
+    if (preserve_output && !params_container.json_output_overflowed()) {
         for (auto& parameter : params_container.output_params) {
             sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>(parameter.second);
             if (output != nullptr) {
@@ -577,7 +577,9 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
             sql_type = declaration->sql_type;
             column_size = declaration->size;
         }
-        CHECK_CUSTOM_ERROR(direction != SQL_PARAM_INPUT && sql_type == SQL_SS_JSON, stmt, SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY) {
+        CHECK_CUSTOM_ERROR(direction != SQL_PARAM_INPUT && sql_type == SQL_SS_JSON &&
+            (php_out_type != SQLSRV_PHPTYPE_STRING || column_size == 0 || column_size > SQLSRV_JSON_OUTPUT_MAX_UNITS),
+            stmt, SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID, param_num + 1, NULL) {
             throw core::CoreException();
         }
         if (param_ptr == NULL) {
@@ -1311,12 +1313,19 @@ void core_sqlsrv_next_result( _Inout_ sqlsrv_stmt* stmt, _In_ bool finalize_outp
                     stmt->params_container.finalize_output_parameters();
                 }
                 catch( core::CoreException& ) {
-                    // Keep the raw partial write that ODBC made for outputs that were not converted.
-                    for( auto& parameter : stmt->params_container.output_params ) {
-                        sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>( parameter.second );
-                        if( output != nullptr ) {
-                            output->preserve_output_buffer();
+                    // Keep the raw partial write that ODBC made for outputs that were not converted,
+                    // unless a json output overflowed, which publishes no output at all.
+                    if( !stmt->params_container.json_output_overflowed() ) {
+                        for( auto& parameter : stmt->params_container.output_params ) {
+                            sqlsrv_param_inout* output = dynamic_cast<sqlsrv_param_inout*>( parameter.second );
+                            if( output != nullptr ) {
+                                output->preserve_output_buffer();
+                            }
                         }
+                    } else {
+                        // All results are consumed, so report the overflow once rather than on every later drain.
+                        stmt->params_container.release_output_references();
+                        stmt->past_next_result_end = true;
                     }
                     throw;
                 }
@@ -3106,6 +3115,11 @@ bool sqlsrv_param_inout::prepare_param(_In_ zval* param_ref, _Inout_ zval* param
     was_null = (type == IS_NULL);
     was_bool = (type == IS_TRUE || type == IS_FALSE);
 
+    if (is_json_output()) {
+        // The PHP value is read without conversion; an input/output value must already be a string or null.
+        return direction == SQL_PARAM_OUTPUT || type == IS_STRING || type == IS_NULL;
+    }
+
     if (direction == SQL_PARAM_INPUT_OUTPUT) {
         // If the user asks for for a specific type for input and output, make sure the data type we send matches the data we
         // type we expect back, since we can only send and receive the same type. Anything can be converted to a string, so
@@ -3174,6 +3188,12 @@ bool sqlsrv_param_inout::prepare_param(_In_ zval* param_ref, _Inout_ zval* param
 #pragma warning(disable: 4458) // declaration of 'stmt' hides class member - intentional, assigned to this->stmt
 void sqlsrv_param_inout::process_param(_Inout_ sqlsrv_stmt* stmt, zval* param_z)
 {
+    if (is_json_output()) {
+        this->stmt = stmt;
+        process_json_param(stmt, param_z);
+        return;
+    }
+
     // Get param php type NOW because the original parameter might have been converted beforehand
     param_php_type = Z_TYPE_P(param_z);
 
@@ -3292,7 +3312,8 @@ bool sqlsrv_param_inout::output_unchanged_since_delivery() const
 
 void sqlsrv_param_inout::preserve_output_buffer()
 {
-    if (param_ptr_z == nullptr || binding == nullptr || output_finalized) {
+    // json outputs never expose their staging buffer, so the PHP value keeps its bind-time contents.
+    if (param_ptr_z == nullptr || binding == nullptr || output_finalized || is_json_output()) {
         return;
     }
     zval* value_z = Z_REFVAL_P(param_ptr_z);
@@ -3383,6 +3404,10 @@ void sqlsrv_param_inout::finalize_output_value()
 {
     // A detached binding (e.g. PDO rebound this slot as input) has no native output to apply.
     if (param_ptr_z == NULL || binding == nullptr) {
+        return;
+    }
+    if (is_json_output()) {
+        finalize_json_output();
         return;
     }
 
@@ -3543,6 +3568,93 @@ void sqlsrv_param_inout::finalize_output_string()
     value_z = NULL;
 }
 
+SQLSRV_ENCODING sqlsrv_param_inout::json_encoding() const
+{
+    // json text is Unicode; binary-encoded PHP strings carry its UTF-8 form.
+    return encoding == SQLSRV_ENCODING_SYSTEM ? SQLSRV_ENCODING_SYSTEM : SQLSRV_ENCODING_UTF8;
+}
+
+#pragma warning(push)
+#pragma warning(disable: 4458) // declaration of 'stmt' hides class member - this->stmt is already assigned
+void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval* param_z)
+{
+    param_php_type = IS_STRING;
+    c_data_type = SQL_C_WCHAR;
+    SQLULEN capacity = column_size;
+    SQLLEN input_bytes = 0;
+    sqlsrv_malloc_auto_ptr<SQLWCHAR> wide_input;
+    if (direction == SQL_PARAM_INPUT_OUTPUT && Z_TYPE_P(param_z) == IS_STRING && Z_STRLEN_P(param_z) > 0) {
+        unsigned int units = 0;
+        wide_input = utf16_string_from_mbcs_string(json_encoding(), Z_STRVAL_P(param_z),
+            static_cast<unsigned int>(Z_STRLEN_P(param_z)), &units, true);
+        CHECK_CUSTOM_ERROR(wide_input == 0, stmt, SQLSRV_ERROR_INPUT_PARAM_ENCODING_TRANSLATE, param_pos + 1, get_last_error_message(), NULL) {
+            throw core::CoreException();
+        }
+        // ODBC would silently truncate an input longer than the buffer, so reject it before execution.
+        CHECK_CUSTOM_ERROR(units > capacity, stmt, SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
+        input_bytes = static_cast<SQLLEN>(units * sizeof(SQLWCHAR));
+    }
+
+    size_t bytes = static_cast<size_t>(capacity + 1) * sizeof(SQLWCHAR);
+    zend_string* staging = zend_string_alloc(bytes, 0);
+    memset(ZSTR_VAL(staging), 0, bytes + 1);
+    if (input_bytes > 0) {
+        memcpy_s(ZSTR_VAL(staging), bytes, wide_input.get(), static_cast<size_t>(input_bytes));
+    }
+    if (Z_TYPE(placeholder_z) == IS_STRING) {
+        zend_string_release(Z_STR(placeholder_z));
+    }
+    ZVAL_STR(&placeholder_z, staging);
+
+    buffer = ZSTR_VAL(staging);
+    buffer_length = static_cast<SQLLEN>(bytes);
+    buffer_capacity = bytes;
+    strlen_or_indptr = (direction == SQL_PARAM_INPUT_OUTPUT && Z_TYPE_P(param_z) == IS_NULL) ? SQL_NULL_DATA : input_bytes;
+}
+#pragma warning(pop)
+
+bool sqlsrv_param_inout::json_output_overflowed() const
+{
+    if (!is_json_output() || binding == nullptr || binding->indicator == SQL_NULL_DATA) {
+        return false;
+    }
+    // ODBC reports an overflowing json output as SQL_NO_TOTAL; a length past the capacity is treated the same.
+    return binding->indicator < 0 || binding->indicator > buffer_length - static_cast<SQLLEN>(sizeof(SQLWCHAR));
+}
+
+void sqlsrv_param_inout::finalize_json_output()
+{
+    zval* value_z = Z_REFVAL_P(param_ptr_z);
+    SQLLEN indicator = binding->indicator;
+    if (indicator == SQL_NULL_DATA) {
+        discard_output_value(value_z);
+        ZVAL_NULL(value_z);
+        return;
+    }
+    CHECK_CUSTOM_ERROR(json_output_overflowed(), stmt, SQLSRV_ERROR_OUTPUT_PARAM_TRUNCATED, param_pos + 1, NULL) {
+        throw core::CoreException();
+    }
+
+    char* converted = NULL;
+    SQLLEN converted_len = 0;
+    if (indicator > 0) {
+        const SQLWCHAR* wide = reinterpret_cast<const SQLWCHAR*>(binding->bytes.data());
+        bool result = convert_string_from_utf16(json_encoding(), wide, static_cast<SQLINTEGER>(indicator / sizeof(SQLWCHAR)),
+            &converted, converted_len);
+        CHECK_CUSTOM_ERROR(!result, stmt, SQLSRV_ERROR_OUTPUT_PARAM_ENCODING_TRANSLATE, get_last_error_message(), NULL) {
+            throw core::CoreException();
+        }
+    }
+    discard_output_value(value_z);
+    if (converted == NULL) {
+        ZVAL_EMPTY_STRING(value_z);
+    } else {
+        ZVAL_STRINGL(value_z, converted, converted_len);
+        sqlsrv_free(converted);
+    }
+}
 void sqlsrv_param_inout::resize_output_string_buffer(_Inout_ zval* param_z, _In_ bool is_numeric_type)
 {
     // Prerequisites: buffer, buffer_length, column_size, and strlen_or_indptr have been set to a known value
@@ -4487,6 +4599,20 @@ void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_erro
 {
     output_discard_scope scope;
     std::map<SQLUSMALLINT, sqlsrv_param*>::iterator it;
+    // ODBC still writes sibling outputs when a json output overflows, so check every json output before
+    // publishing any value; the call then fails without exposing partial or sibling results.
+    for (it = output_params.begin(); it != output_params.end(); ++it) {
+        sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
+        if (ptr != nullptr && ptr->param_ptr_z != NULL && !ptr->output_unchanged_since_delivery() && ptr->json_output_overflowed()) {
+            if (!throw_on_errors) {
+                LOG(SEV_ERROR, "Output json parameter %1!u! overflowed; no output parameter was published.", it->first + 1);
+                return;
+            }
+            CHECK_CUSTOM_ERROR(true, ptr->stmt, SQLSRV_ERROR_OUTPUT_PARAM_TRUNCATED, ptr->param_pos + 1, NULL) {
+                throw core::CoreException();
+            }
+        }
+    }
     for (it = output_params.begin(); it != output_params.end(); ++it) {
         sqlsrv_param_inout* ptr = dynamic_cast<sqlsrv_param_inout*>(it->second);
         if (ptr) {
@@ -4506,6 +4632,17 @@ void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_erro
             }
         }
     }
+}
+
+bool sqlsrv_params_container::json_output_overflowed() const
+{
+    for (auto& entry : output_params) {
+        const sqlsrv_param_inout* ptr = dynamic_cast<const sqlsrv_param_inout*>(entry.second);
+        if (ptr != nullptr && ptr->json_output_overflowed()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void sqlsrv_params_container::release_output_references()
