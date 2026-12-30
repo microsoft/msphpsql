@@ -3656,7 +3656,6 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     SQLSMALLINT data_type, dec_digits;
     SQLINTEGER  col_size;
     SQLLEN      cb_data_type, cb_col_size, cb_dec_digits;
-    char*       table_type = ZSTR_VAL(table_type_name);
 
     core::SQLAllocHandle(SQL_HANDLE_STMT, *(stmt->conn), &chstmt);
     auto free_metadata_stmt = [](SQLHANDLE handle) { ::SQLFreeHandle(SQL_HANDLE_STMT, handle); };
@@ -3668,19 +3667,43 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
         }
     };
 
+    SQLSRV_ENCODING tvp_encoding = encoding;
+    if (tvp_encoding == SQLSRV_ENCODING_INVALID || tvp_encoding == SQLSRV_ENCODING_DEFAULT) {
+        tvp_encoding = (stmt->encoding() == SQLSRV_ENCODING_DEFAULT) ? stmt->conn->encoding() : stmt->encoding();
+    }
+
+    // Names go to ODBC as UTF-16, converted from the encoding of their PHP strings, so that neither
+    // the code page ODBC assumes for narrow strings nor the database code page limits them.
+    auto to_wide = [&](zend_string* name) {
+        SQLSRV_ENCODING name_encoding = (tvp_encoding == SQLSRV_ENCODING_BINARY) ? SQLSRV_ENCODING_CHAR : tvp_encoding;
+        unsigned int wide_length = 0;
+        sqlsrv_malloc_auto_ptr<SQLWCHAR> wide;
+        wide = utf16_string_from_mbcs_string(name_encoding, ZSTR_VAL(name), static_cast<unsigned int>(ZSTR_LEN(name)), &wide_length, true);
+        CHECK_CUSTOM_ERROR(wide == 0, stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
+        return std::vector<SQLWCHAR>(wide.get(), wide.get() + wide_length + 1);
+    };
+    std::vector<SQLWCHAR> type_w = to_wide(table_type_name);
+    zval_ptr_dtor(&type_name_z);
+    ZVAL_STRINGL(&type_name_z, reinterpret_cast<char*>(type_w.data()), type_w.size() * sizeof(SQLWCHAR));
+
     // Resolve unqualified names in the caller's default schema, with SQL Server's dbo fallback.
     // Retain the catalog fallback for procedure calls with a unique non-default table type.
-    SQLCHAR resolved_schema[513] = { 0 }; // A sysname has at most 128 UTF-16 code units.
-    SQLCHAR* schema = schema_name ? reinterpret_cast<SQLCHAR*>(ZSTR_VAL(schema_name)) : NULL;
-    if (schema == NULL) {
+    std::vector<SQLWCHAR> schema_w;
+    if (schema_name) {
+        schema_w = to_wide(schema_name);
+    }
+    else {
         SQLCHAR query[] = "SELECT SCHEMA_NAME(schema_id) FROM sys.table_types WHERE user_type_id = TYPE_ID(QUOTENAME(?))";
+        SQLWCHAR resolved_schema[130] = { 0 }; // A sysname has at most 128 UTF-16 code units.
         SQLLEN name_length = SQL_NTS;
         SQLLEN schema_length = 0;
         check_metadata(SQLPrepare(chstmt, query, SQL_NTS));
-        check_metadata(SQLBindParameter(chstmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
-            ZSTR_LEN(table_type_name), 0, table_type, ZSTR_LEN(table_type_name), &name_length));
+        check_metadata(SQLBindParameter(chstmt, 1, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR,
+            type_w.size() - 1, 0, type_w.data(), 0, &name_length));
         check_metadata(SQLExecute(chstmt));
-        check_metadata(SQLBindCol(chstmt, 1, SQL_C_CHAR, resolved_schema, sizeof(resolved_schema), &schema_length));
+        check_metadata(SQLBindCol(chstmt, 1, SQL_C_WCHAR, resolved_schema, sizeof(resolved_schema), &schema_length));
         rc = SQLFetch(chstmt);
         if (rc != SQL_NO_DATA) {
             check_metadata(rc);
@@ -3688,7 +3711,7 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
                 stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
                 throw core::CoreException();
             }
-            schema = resolved_schema;
+            schema_w.assign(resolved_schema, resolved_schema + schema_length / sizeof(SQLWCHAR) + 1);
         }
         check_metadata(SQLCloseCursor(chstmt));
         check_metadata(SQLFreeStmt(chstmt, SQL_UNBIND));
@@ -3701,44 +3724,40 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
     }
 
     // SQLColumns treats schema and table names as search patterns, so escape them to match only the named type.
-    SQLCHAR escape[8] = { 0 };
+    SQLWCHAR escape[8] = { 0 };
     SQLSMALLINT escape_length = 0;
-    check_metadata(SQLGetInfo(*(stmt->conn), SQL_SEARCH_PATTERN_ESCAPE, escape, sizeof(escape), &escape_length));
+    check_metadata(SQLGetInfoW(*(stmt->conn), SQL_SEARCH_PATTERN_ESCAPE, escape, sizeof(escape), &escape_length));
     CHECK_CUSTOM_ERROR(escape_length < 0 || escape_length >= static_cast<SQLSMALLINT>(sizeof(escape)),
         stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
         throw core::CoreException();
     }
-    const std::string escape_text(reinterpret_cast<char*>(escape), escape_length);
-    auto escape_pattern = [&escape_text](const char* name) {
-        std::string pattern;
-        for (const char* p = name; *p != '\0'; ++p) {
-            if (!escape_text.empty() && (*p == '_' || *p == '%' || escape_text.find(*p) != std::string::npos)) {
-                pattern += escape_text;
+    const std::vector<SQLWCHAR> escape_text(escape, escape + escape_length / sizeof(SQLWCHAR));
+    auto escape_pattern = [&escape_text](const std::vector<SQLWCHAR>& name) {
+        std::vector<SQLWCHAR> pattern;
+        for (auto p = name.begin(); p != name.end() && *p != 0; ++p) {
+            if (!escape_text.empty() && (*p == '_' || *p == '%' || std::find(escape_text.begin(), escape_text.end(), *p) != escape_text.end())) {
+                pattern.insert(pattern.end(), escape_text.begin(), escape_text.end());
             }
-            pattern += *p;
+            pattern.push_back(*p);
         }
+        pattern.push_back(0);
         return pattern;
     };
-    std::string table_pattern = escape_pattern(table_type);
-    std::string schema_pattern = schema ? escape_pattern(reinterpret_cast<char*>(schema)) : std::string();
+    std::vector<SQLWCHAR> table_pattern = escape_pattern(type_w);
+    std::vector<SQLWCHAR> schema_pattern = escape_pattern(schema_w);
 
-    rc = SQLColumns(chstmt, NULL, 0, schema ? reinterpret_cast<SQLCHAR*>(&schema_pattern[0]) : NULL, SQL_NTS,
-        reinterpret_cast<SQLCHAR*>(&table_pattern[0]), SQL_NTS, NULL, 0);
+    rc = SQLColumnsW(chstmt, NULL, 0, schema_w.empty() ? NULL : schema_pattern.data(), SQL_NTS,
+        table_pattern.data(), SQL_NTS, NULL, 0);
 
     CHECK_CUSTOM_ERROR(!SQL_SUCCEEDED(rc), stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
         throw core::CoreException();
     }
 
-    SQLSRV_ENCODING tvp_encoding = encoding;
-    if (tvp_encoding == SQLSRV_ENCODING_INVALID || tvp_encoding == SQLSRV_ENCODING_DEFAULT) {
-        tvp_encoding = (stmt->encoding() == SQLSRV_ENCODING_DEFAULT) ? stmt->conn->encoding() : stmt->encoding();
-    }
-
     if (rc == SQL_SUCCESS || rc == SQL_SUCCESS_WITH_INFO) {
-        SQLCHAR returned_schema[513] = { 0 };
+        SQLWCHAR returned_schema[130] = { 0 };
         SQLLEN schema_length = 0;
-        std::string metadata_schema;
-        check_metadata(SQLBindCol(chstmt, 2, SQL_C_CHAR, returned_schema, sizeof(returned_schema), &schema_length));
+        std::vector<SQLWCHAR> metadata_schema;
+        check_metadata(SQLBindCol(chstmt, 2, SQL_C_WCHAR, returned_schema, sizeof(returned_schema), &schema_length));
         check_metadata(SQLBindCol(chstmt, 5, SQL_C_SSHORT, &data_type, 0, &cb_data_type));
         check_metadata(SQLBindCol(chstmt, 7, SQL_C_SLONG, &col_size, 0, &cb_col_size));
         check_metadata(SQLBindCol(chstmt, 9, SQL_C_SSHORT, &dec_digits, 0, &cb_dec_digits));
@@ -3759,12 +3778,11 @@ void sqlsrv_param_tvp::get_tvp_metadata(_In_ sqlsrv_stmt* stmt, _In_ zend_string
                 stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
                 throw core::CoreException();
             }
-            const char* row_schema = reinterpret_cast<char*>(returned_schema);
+            std::vector<SQLWCHAR> row_schema(returned_schema, returned_schema + schema_length / sizeof(SQLWCHAR) + 1);
             if (metadata_schema.empty()) {
                 metadata_schema = row_schema;
-                if (Z_TYPE(placeholder_z) == IS_UNDEF) {
-                    ZVAL_STRING(&placeholder_z, row_schema);
-                }
+                zval_ptr_dtor(&placeholder_z);
+                ZVAL_STRINGL(&placeholder_z, reinterpret_cast<char*>(row_schema.data()), row_schema.size() * sizeof(SQLWCHAR));
             }
             CHECK_CUSTOM_ERROR(metadata_schema != row_schema, stmt, SQLSRV_ERROR_TVP_FETCH_METADATA, param_pos + 1, NULL) {
                 throw core::CoreException();
@@ -3819,6 +3837,8 @@ void sqlsrv_param_tvp::release_data()
         }
     }
     tvp_columns.clear();
+    zval_ptr_dtor(&type_name_z);
+    ZVAL_UNDEF(&type_name_z);
 
     sqlsrv_param::release_data();
 }
@@ -3906,7 +3926,6 @@ int sqlsrv_param_tvp::parse_tv_param_arrays(_Inout_ sqlsrv_stmt* stmt, _Inout_ z
         zval *schema_z = zend_hash_get_current_data_ex(inputs_ht, &pos);
         if (schema_z != NULL && Z_TYPE_P(schema_z) == IS_STRING) {
             schema_name = Z_STR_P(schema_z);
-            ZVAL_STR_COPY(&placeholder_z, schema_name);
         }
     }
 
@@ -4062,12 +4081,11 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
     SQLHDESC hIpd = NULL;
     core::SQLGetStmtAttr(stmt, SQL_ATTR_IMP_PARAM_DESC, &hIpd, 0, 0);
 
-    if (buffer != NULL) {
+    if (Z_TYPE(type_name_z) == IS_STRING) {
         // SQL_CA_SS_TYPE_NAME is optional for stored procedure calls, but it must be
         // specified for SQL statements that are not procedure calls to enable the
         // server to determine the type of the table-valued parameter.
-        char *tvp_name = reinterpret_cast<char *>(buffer);
-        SQLRETURN r = ::SQLSetDescField(hIpd, param_pos + 1, SQL_CA_SS_TYPE_NAME, reinterpret_cast<SQLCHAR*>(tvp_name), SQL_NTS);
+        SQLRETURN r = ::SQLSetDescFieldW(hIpd, param_pos + 1, SQL_CA_SS_TYPE_NAME, Z_STRVAL(type_name_z), SQL_NTS);
         CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
             throw core::CoreException();
         }
@@ -4076,8 +4094,7 @@ void sqlsrv_param_tvp::bind_param(_Inout_ sqlsrv_stmt* stmt)
         // If the table type for the table-valued parameter is defined in a different
         // schema than the default, SQL_CA_SS_SCHEMA_NAME must be specified. If not,
         // the server will not be able to determine the type of the table-valued parameter.
-        char * schema_name = Z_STRVAL(placeholder_z);
-        SQLRETURN r = ::SQLSetDescField(hIpd, param_pos + 1, SQL_CA_SS_SCHEMA_NAME, reinterpret_cast<SQLCHAR*>(schema_name), SQL_NTS);
+        SQLRETURN r = ::SQLSetDescFieldW(hIpd, param_pos + 1, SQL_CA_SS_SCHEMA_NAME, Z_STRVAL(placeholder_z), SQL_NTS);
         CHECK_SQL_ERROR_OR_WARNING(r, stmt, NULL) {
             throw core::CoreException();
         }
