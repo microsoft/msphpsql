@@ -611,6 +611,8 @@ void core_sqlsrv_bind_param( _Inout_ sqlsrv_stmt* stmt, _In_ SQLUSMALLINT param_
 
         if (param_ptr->sql_data_type == SQL_SS_TABLE) {
             stmt->has_tvp_bindings = true;
+            // A reused TVP keeps its type, but its names and string columns use the encoding of this binding.
+            param_ptr->encoding = encoding;
         }
 
         // Refresh declarations when rebinding, including a return to inference or an encoding override.

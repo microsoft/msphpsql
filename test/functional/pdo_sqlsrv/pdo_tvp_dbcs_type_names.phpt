@@ -12,6 +12,7 @@ if (PHP_OS_FAMILY === 'Windows' ? !in_array(sapi_windows_cp_get('ansi'), array(9
     : (PHP_OS_FAMILY !== 'Linux' || setlocale(LC_CTYPE, 'zh_CN.GBK') === false)) {
     die('skip requires a CP932 or GBK Windows ANSI code page, or Linux with an installed zh_CN.GBK locale');
 }
+require('skipif_azure.inc');
 ?>
 --FILE--
 <?php

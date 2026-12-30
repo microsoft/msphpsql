@@ -14,6 +14,7 @@ require('skipif_unix_ansitests.inc');
 if (PHP_OS_FAMILY !== 'Linux' || setlocale(LC_CTYPE, 'ja_JP.CP932') === false) {
     die('skip requires Linux with an installed ja_JP.CP932 locale');
 }
+require('skipif_azure.inc');
 ?>
 --FILE--
 <?php

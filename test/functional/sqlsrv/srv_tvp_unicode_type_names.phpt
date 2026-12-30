@@ -5,7 +5,7 @@ UTF-8 type and schema names outside the database code page, sent to ODBC as UTF-
 --ENV--
 PHPT_EXEC=true
 --SKIPIF--
-<?php require('skipif.inc'); ?>
+<?php require('skipif_azure.inc'); ?>
 --FILE--
 <?php
 require_once('MsCommon.inc');

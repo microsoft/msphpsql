@@ -1,8 +1,8 @@
 <?php
 // Sends filled and empty TVPs whose type and schema names start with $p, in a new database whose code page
 // (1252) cannot represent non-ASCII names. '_' must not match the lookalike type, and the schema-qualified
-// type has an extra column so that the wrong type's metadata fails.
-function runTvpTypeNameCases($conn, $p, $db)
+// type has an extra column so that the wrong type's metadata fails. $more runs further cases in that database.
+function runTvpTypeNameCases($conn, $p, $db, $more = null)
 {
     $conn->exec("CREATE DATABASE [$db] COLLATE Latin1_General_100_CI_AS");
     $conn->exec("USE [$db]");
@@ -23,6 +23,9 @@ function runTvpTypeNameCases($conn, $p, $db)
         }
     }
     unset($stmt);
+    if ($more) {
+        $more($conn, $p);
+    }
     $conn->exec('USE master');
     $conn->exec("DROP DATABASE [$db]");
 }
