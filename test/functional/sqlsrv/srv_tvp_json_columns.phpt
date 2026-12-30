@@ -5,7 +5,8 @@ SQL Server's exact-name table type catalog omits json columns, so the driver ide
 them from the type's own columns. Covers json columns before, between and after other
 columns, json-only types, names that take either catalog path, NULL, NULL-first and
 all-NULL columns, long Unicode values, empty TVPs, stored procedures, direct queries,
-malformed values with statement reuse, and the CHAR connection encoding.
+malformed values with statement reuse, the CHAR connection encoding, and unqualified json-only
+types outside the default schema (unique, ambiguous and shadowed by dbo).
 --SKIPIF--
 <?php $jsonRequirement = 'native'; require('skipif_json.inc'); ?>
 --FILE--
@@ -68,18 +69,29 @@ $conn = connect(array('CharacterSet' => 'UTF-8'));
 $p = 'srvTvpJson' . getmypid();
 $long = '{"t":"' . str_repeat("\u{e9}\u{6f22}\u{1f600}", 6000) . '"}';
 $types = array(
-    "[{$p}Mixed]" => '(id int NOT NULL, doc json NULL, label nvarchar(30) NULL)',
-    "[{$p}_Mixed]" => '(id int NOT NULL, doc json NULL, label nvarchar(30) NULL)',
-    "[{$p}Docs]" => '(doc json NULL)',
-    "[{$p}Edges]" => '(head json NULL, id int NOT NULL, tail json NULL)',
-    "[{$p}Tail]" => '(id int NOT NULL, doc json NULL)',
+    "dbo.[{$p}Mixed]" => '(id int NOT NULL, doc json NULL, label nvarchar(30) NULL)',
+    "dbo.[{$p}_Mixed]" => '(id int NOT NULL, doc json NULL, label nvarchar(30) NULL)',
+    "dbo.[{$p}Docs]" => '(doc json NULL)',
+    "dbo.[{$p}Edges]" => '(head json NULL, id int NOT NULL, tail json NULL)',
+    "dbo.[{$p}Tail]" => '(id int NOT NULL, doc json NULL)',
+    "dbo.[{$p}Pref]" => '(id int NOT NULL, doc json NULL)',
+    "[{$p}S].[{$p}Pref]" => '(doc json NULL)',
+    "[{$p}S].[{$p}Only]" => '(doc json NULL)',
+    "[{$p}S].[{$p}Dup]" => '(doc json NULL)',
+    "[{$p}T].[{$p}Dup]" => '(doc json NULL)',
 );
+$schemas = array("{$p}S", "{$p}T");
 $table = "{$p}Target";
 $proc = "{$p}Insert";
 $created = array();
+$createdSchemas = array();
 try {
+    foreach ($schemas as $schema) {
+        checkedQuery($conn, "CREATE SCHEMA [$schema]");
+        $createdSchemas[] = $schema;
+    }
     foreach ($types as $type => $columns) {
-        checkedQuery($conn, "CREATE TYPE dbo.$type AS TABLE $columns");
+        checkedQuery($conn, "CREATE TYPE $type AS TABLE $columns");
         $created[] = $type;
     }
     checkedQuery($conn, "CREATE TABLE [$table] (id int NOT NULL, doc json NULL, label nvarchar(30) NULL)");
@@ -116,6 +128,15 @@ try {
     report('empty json last', selectTvp($conn, 'SELECT COUNT(*) FROM ?', array("{$p}Tail" => array())), array(array(0)));
     report('empty json last with schema', selectTvp($conn, 'SELECT COUNT(*) FROM ?', array("{$p}Tail" => array(), 'dbo')), array(array(0)));
 
+    // An unqualified json-only type outside the default schema resolves through the catalog when its
+    // name is unique, and is rejected when several schemas share it. The default schema takes precedence.
+    $docSql = 'SELECT CAST(doc AS nvarchar(max)) FROM ?';
+    report('unique non-default schema', selectTvp($conn, $docSql, array("{$p}Only" => array(array('{"o":1}')))), array(array('{"o":1}')));
+    report('unique non-default schema empty', selectTvp($conn, 'SELECT COUNT(*) FROM ?', array("{$p}Only" => array())), array(array(0)));
+    echo 'ambiguous non-default schema: ', selectTvp($conn, $docSql, array("{$p}Dup" => array(array('{"d":1}')))), "\n";
+    report('default schema precedence', selectTvp($conn, 'SELECT id, CAST(doc AS nvarchar(max)) FROM ?',
+        array("{$p}Pref" => array(array(1, '{"p":1}')))), array(array(1, '{"p":1}')));
+
     $stmt = sqlsrv_query($conn, "{call [$proc](?)}", array(array(array("{$p}Mixed" => $rows), SQLSRV_PARAM_IN)));
     echo 'procedure: ', $stmt === false ? lastError() : 'ok', "\n";
     $stmt = sqlsrv_query($conn, "SELECT id, CAST(doc AS nvarchar(max)), label FROM [$table] ORDER BY id");
@@ -142,7 +163,10 @@ try {
     checkedQuery($conn, "DROP PROCEDURE IF EXISTS [$proc]");
     checkedQuery($conn, "DROP TABLE IF EXISTS [$table]");
     foreach (array_reverse($created) as $type) {
-        checkedQuery($conn, "DROP TYPE dbo.$type");
+        checkedQuery($conn, "DROP TYPE $type");
+    }
+    foreach (array_reverse($createdSchemas) as $schema) {
+        checkedQuery($conn, "DROP SCHEMA [$schema]");
     }
     sqlsrv_close($conn);
 }
@@ -156,6 +180,10 @@ json last: ok
 empty: ok
 empty json last: ok
 empty json last with schema: ok
+unique non-default schema: ok
+unique non-default schema empty: ok
+ambiguous non-default schema: IMSSP -124
+default schema precedence: ok
 procedure: ok
 procedure rows: ok
 target column type: ok
