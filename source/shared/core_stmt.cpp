@@ -140,6 +140,7 @@ sqlsrv_stmt::sqlsrv_stmt( _In_ sqlsrv_conn* c, _In_ SQLHANDLE handle, _In_ error
     decimal_places(NO_CHANGE_DECIMAL_PLACES),     // the default is no formatting to resultset required
     data_classification(false),
     buffered_query_limit( sqlsrv_buffered_result_set::BUFFERED_QUERY_LIMIT_INVALID ),
+    json_result_mode( c->json_result_mode ),
     send_streams_at_exec( true ),
     zend_res( NULL )
 {
@@ -1543,6 +1544,24 @@ void stmt_option_decimal_places:: operator()( _Inout_ sqlsrv_stmt* stmt, stmt_op
 void stmt_option_data_classification:: operator()( _Inout_ sqlsrv_stmt* stmt, stmt_option const* /**/, _In_ zval* value_z )
 {
     stmt->data_classification = zend_is_true(value_z);
+}
+
+void stmt_option_json_result_mode:: operator()( _Inout_ sqlsrv_stmt* stmt, stmt_option const* /**/, _In_ zval* value_z )
+{
+    stmt->json_result_mode = core_sqlsrv_json_result_mode( *stmt, value_z );
+}
+
+SQLSRV_JSON_RESULT_MODE core_sqlsrv_json_result_mode( _Inout_ sqlsrv_context& ctx, _In_ zval* value_z )
+{
+    ZVAL_DEREF( value_z );
+    zend_long mode = ( Z_TYPE_P( value_z ) == IS_LONG ) ? Z_LVAL_P( value_z ) : -1;
+
+    CHECK_CUSTOM_ERROR( mode != SQLSRV_JSON_RESULT_TEXT && mode != SQLSRV_JSON_RESULT_ARRAY && mode != SQLSRV_JSON_RESULT_OBJECT,
+                        ctx, SQLSRV_ERROR_INVALID_JSON_RESULT_MODE ) {
+        throw core::CoreException();
+    }
+
+    return static_cast<SQLSRV_JSON_RESULT_MODE>( mode );
 }
 
 // internal function to release the active stream.  Called by each main API function

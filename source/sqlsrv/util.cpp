@@ -498,6 +498,10 @@ ss_error SS_ERRORS[] = {
         SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
         { IMSSP, (SQLCHAR*) "The json SQL type is supported only for input parameters.", -136, false }
     },
+    {
+        SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
+        { IMSSP, (SQLCHAR*) "Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.", -141, false }
+    },
     // terminate the list of errors/warnings
     { UINT_MAX, {} }
 };
