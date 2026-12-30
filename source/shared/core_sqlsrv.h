@@ -1692,6 +1692,7 @@ struct sqlsrv_params_container
     void finalize_output_parameters(_In_ bool throw_on_errors = true);
     // A json output overflow suppresses publishing every output of the call, including raw sibling buffers.
     bool json_output_overflowed() const;
+    bool has_json_output() const;
     void release_output_references();
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);

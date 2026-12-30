@@ -783,7 +783,11 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
 
     // if all the data has been sent and no data was returned then finalize the output parameters
     if( !stmt->data_pending && ( r == SQL_NO_DATA || !core_sqlsrv_has_any_result( stmt ))) {
-        stmt->params_container.finalize_output_parameters();
+        // ODBC returns SQL_NO_DATA for a zero-row DML count, which further results can follow, so json
+        // outputs then wait for the final drain; after streamed input, only a missing count proves completion.
+        if( !stmt->params_container.has_json_output() || ( r != SQL_NO_DATA && ( r != SQL_NEED_DATA || stmt->row_count < 0 ))) {
+            stmt->params_container.finalize_output_parameters();
+        }
     }
 
     return r;
@@ -1502,7 +1506,9 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
             stmt->data_pending = false;
             // All resources parameters are sent, so it's time to clean up
             stmt->params_container.clean_up_param_data(true);
-            if (!get_all && !core_sqlsrv_has_any_result(stmt)) {
+            // As in core_sqlsrv_execute, json outputs need proof that no zero-row count is pending.
+            if (!get_all && !core_sqlsrv_has_any_result(stmt) &&
+                (stmt->row_count < 0 || !stmt->params_container.has_json_output())) {
                 stmt->params_container.finalize_output_parameters();
             }
         }
@@ -4632,6 +4638,17 @@ void sqlsrv_params_container::finalize_output_parameters(_In_ bool throw_on_erro
             }
         }
     }
+}
+
+bool sqlsrv_params_container::has_json_output() const
+{
+    for (auto& entry : output_params) {
+        const sqlsrv_param_inout* ptr = dynamic_cast<const sqlsrv_param_inout*>(entry.second);
+        if (ptr != nullptr && ptr->is_json_output()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool sqlsrv_params_container::json_output_overflowed() const
