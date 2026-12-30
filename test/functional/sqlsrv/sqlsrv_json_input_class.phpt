@@ -58,7 +58,11 @@ echo (string) $json, "\n";
 var_dump(json_last_error() === $previous);
 $recursive = new stdClass();
 $recursive->self = $recursive;
-foreach ([NAN, "\xB1", fopen('php://memory', 'r'), $recursive, Unbacked::Case] as $value) {
+$deep = 1;
+for ($i = 0; $i < 513; $i++) {
+    $deep = [$deep];
+}
+foreach ([NAN, "\xB1", fopen('php://memory', 'r'), $recursive, Unbacked::Case, $deep] as $value) {
     try {
         json_encode($value, JSON_THROW_ON_ERROR);
     } catch (JsonException $expected) {
@@ -99,6 +103,7 @@ Microsoft\SqlServer\Json::jsonSerialize() expects exactly 0 arguments, 1 given
 Microsoft\SqlServer\Json::__toString() expects exactly 0 arguments, 1 given
 int(1)
 1
+bool(true)
 bool(true)
 bool(true)
 bool(true)
