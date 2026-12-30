@@ -1077,6 +1077,7 @@ extern HashTable* g_encodings;                    // encodings supported by this
 
 void core_sqlsrv_minit( _Outptr_ sqlsrv_context** henv_cp, _Inout_ sqlsrv_context** henv_ncp, _In_ error_callback err, _In_z_ const char* driver_func );
 void core_sqlsrv_mshutdown( _Inout_ sqlsrv_context& henv_cp, _Inout_ sqlsrv_context& henv_ncp );
+void core_sqlsrv_register_json_class( void );
 void core_sqlsrv_cleanup_token_cache(SQLHENV environment);
 
 // FNV-1a 64-bit hash used by both the token cache and APP pool-key generation.
