@@ -50,6 +50,15 @@ foreach ($cases as $label => list($sqltype, $phptype)) {
         echo "$label $direction: ", $stmt === false ? $errors[0]['code'] : 'ACCEPTED', "\n";
     }
 }
+$types = array(SQLSRV_PHPTYPE_NULL, SQLSRV_PHPTYPE_DATETIME, SQLSRV_PHPTYPE_STREAM('UTF-8'), SQLSRV_PHPTYPE_TABLE);
+foreach (array('output' => SQLSRV_PARAM_OUT, 'input/output' => SQLSRV_PARAM_INOUT) as $direction => $param) {
+    $codes = array();
+    foreach ($types as $phptype) {
+        $stmt = sqlsrv_query($conn, "SELECT 1", array(array(&$out, $param, $phptype, SQLSRV_SQLTYPE_JSON(100))));
+        $codes[] = $stmt === false ? sqlsrv_errors()[0]['code'] : 'ACCEPTED';
+    }
+    echo "null, datetime, stream, table $direction: ", implode(' ', $codes), "\n";
+}
 
 sqlsrv_close($conn);
 ?>
@@ -72,3 +81,5 @@ SQLSRV_SQLTYPE_JSON('max') output: -31
 SQLSRV_SQLTYPE_JSON('max') input/output: -31
 SQLSRV_SQLTYPE_JSON(100) as int output: -138
 SQLSRV_SQLTYPE_JSON(100) as int input/output: -138
+null, datetime, stream, table output: -138 -138 -138 -138
+null, datetime, stream, table input/output: -138 -138 -138 -138

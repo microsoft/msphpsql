@@ -2053,6 +2053,11 @@ zval* parse_param_array(_Inout_ ss_sqlsrv_stmt* stmt, _Inout_ HashTable* param_h
             php_out_type = static_cast<SQLSRV_PHPTYPE>(srv_phptype.typeinfo.type);
             encoding = static_cast<SQLSRV_ENCODING>(srv_phptype.typeinfo.encoding);
         }
+        // Reject non-string json outputs here, before the generic output type checks, to keep one error.
+        CHECK_CUSTOM_ERROR(sql_type == SQL_SS_JSON && direction != SQL_PARAM_INPUT && php_out_type != SQLSRV_PHPTYPE_STRING,
+            stmt, SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID, index + 1, NULL) {
+            throw ss::SSException();
+        }
     }
 
     if (direction == SQL_PARAM_OUTPUT) {

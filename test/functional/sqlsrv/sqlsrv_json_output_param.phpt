@@ -69,6 +69,7 @@ try {
     runJsonProc($conn, 'INOUT null', 2, SQLSRV_PARAM_INOUT, SQLSRV_SQLTYPE_JSON(64), null);
     runJsonProc($conn, 'INOUT input exact fit', 0, SQLSRV_PARAM_INOUT, SQLSRV_SQLTYPE_JSON(11), $unicode);
     runJsonProc($conn, 'INOUT input too long', 2, SQLSRV_PARAM_INOUT, SQLSRV_SQLTYPE_JSON(10), $unicode);
+    runJsonProc($conn, 'INOUT input over 4 bytes per unit', 2, SQLSRV_PARAM_INOUT, SQLSRV_SQLTYPE_JSON(10), str_repeat(' ', 42) . '{}');
     runJsonProc($conn, 'INOUT int value', 2, SQLSRV_PARAM_INOUT, SQLSRV_SQLTYPE_JSON(64), 5);
     runJsonProc($conn, 'OUT without size', 1, SQLSRV_PARAM_OUT, SQLSRV_SQLTYPE_JSON, 'old');
     runJsonProc($conn, 'OUT max size', 1, SQLSRV_PARAM_OUT, SQLSRV_SQLTYPE_JSON('max'), 'old');
@@ -117,6 +118,7 @@ INOUT modify: ok j='{"x":1,"e":1}' k='sib'
 INOUT null: ok j=NULL k='sib'
 INOUT input exact fit: ok j=NULL k='sib'
 INOUT input too long: IMSSP -139 j='{"u":"é😀"}' k='old'
+INOUT input over 4 bytes per unit: IMSSP -139 j='                                          {}' k='old'
 INOUT int value: IMSSP -34 j=5 k='old'
 OUT without size: IMSSP -31 j='old' k='old'
 OUT max size: IMSSP -31 j='old' k='old'

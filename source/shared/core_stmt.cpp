@@ -3590,6 +3590,11 @@ void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval
     SQLLEN input_bytes = 0;
     sqlsrv_malloc_auto_ptr<SQLWCHAR> wide_input;
     if (direction == SQL_PARAM_INPUT_OUTPUT && Z_TYPE_P(param_z) == IS_STRING && Z_STRLEN_P(param_z) > 0) {
+        // A UTF-16 code unit takes at most 4 bytes in the supported encodings, so a longer string cannot fit;
+        // rejecting it here also keeps the length within the unsigned int the conversion takes.
+        CHECK_CUSTOM_ERROR(Z_STRLEN_P(param_z) / 4 > capacity, stmt, SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG, param_pos + 1, NULL) {
+            throw core::CoreException();
+        }
         unsigned int units = 0;
         wide_input = utf16_string_from_mbcs_string(json_encoding(), Z_STRVAL_P(param_z),
             static_cast<unsigned int>(Z_STRLEN_P(param_z)), &units, true);
