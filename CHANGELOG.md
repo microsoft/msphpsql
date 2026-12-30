@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 ## [Unreleased]
 
 ### Added
+- Regression coverage for SQL Server error 257 when SQLSRV or PDO_SQLSRV binds a `json` output parameter as `nvarchar`.
 - SQLSRV native `json` input parameters, when the Microsoft ODBC driver supports the SQL Server `json` type (`SQL_SS_JSON`, -157): `SQLSRV_SQLTYPE_JSON` or `SQLSRV_SQLTYPE_JSON(n)` in parameter arrays. The `n` is in UTF-16 code units and is validated like `SQLSRV_SQLTYPE_NVARCHAR(n)` (1 to 4000, or `'max'`); `json` input parameters are always sent with an unlimited size. The type is never inferred from PHP values, and explicit `json` parameters are never retried as text: ODBC drivers without `json` support return their error (`HY004`). Output and input/output `json` parameters are rejected (-136). Inferred string binding and `FOR JSON` results are unchanged.
 - PDO_SQLSRV native `json` input parameters, when the Microsoft ODBC driver supports the SQL Server `json` type: use `PDO::SQLSRV_PARAM_DECLARED_STR_TYPE_JSON` with `PDO::SQLSRV_PARAM_DECLARED_STR_LENGTH_MAX`. The type is never inferred from PHP values, and explicit `json` parameters are never retried as text: ODBC drivers without `json` support return their error (`HY004`). Output and input/output `json` parameters are rejected (-115). Inferred string binding and `FOR JSON` results are unchanged.
 
