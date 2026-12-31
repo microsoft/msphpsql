@@ -499,6 +499,14 @@ ss_error SS_ERRORS[] = {
         { IMSSP, (SQLCHAR*) "The json SQL type is supported only for input parameters.", -136, false }
     },
     {
+        SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID,
+        { IMSSP, (SQLCHAR*) "Output json parameter %1!d! requires a string PHP type and a size in UTF-16 code units.", -138, true }
+    },
+    {
+        SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG,
+        { IMSSP, (SQLCHAR*) "The value of input/output json parameter %1!d! is longer than its size in UTF-16 code units.", -139, true }
+    },
+    {
         SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
         { IMSSP, (SQLCHAR*) "Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.", -141, false }
     },

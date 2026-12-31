@@ -103,7 +103,7 @@ while ($row = sqlsrv_fetch_array($stmt, SQLSRV_FETCH_NUMERIC)) {
 sqlsrv_free_stmt($stmt);
 echo "stored: ", implode(' ', $stored), "\n";
 
-// json is input-only in this release
+// json output parameters need a size in UTF-16 code units
 $out = '';
 foreach (array('output' => SQLSRV_PARAM_OUT, 'input/output' => SQLSRV_PARAM_INOUT) as $label => $direction) {
     $stmt = sqlsrv_query($conn, "SELECT 1", array(array(&$out, $direction, null, SQLSRV_SQLTYPE_JSON)));
@@ -128,5 +128,5 @@ execute '42': 42000/13609
 execute '[2]': ok
 execute NULL: ok
 stored: '{"step":1}' '[2]' NULL
-output: -136 The json SQL type is supported only for input parameters.
-input/output: -136 The json SQL type is supported only for input parameters.
+output: -31 An invalid size or precision for parameter 1 was specified.
+input/output: -31 An invalid size or precision for parameter 1 was specified.

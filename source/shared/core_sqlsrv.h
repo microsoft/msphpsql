@@ -1597,6 +1597,14 @@ struct sqlsrv_param_inout : public sqlsrv_param
 
     // A helper method called by finalize_output_value() to finalize output string parameters
     void finalize_output_string();
+
+    // json outputs are staged in placeholder_z with a capacity of column_size UTF-16 code units, so binding
+    // never converts or resizes the PHP value, and a failed execution leaves it untouched.
+    bool is_json_output() const { return sql_data_type == SQL_SS_JSON; }
+    // True when the native indicator shows a json value that did not fit, whether or not ODBC reported 01004.
+    bool json_output_overflowed() const;
+    void process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval* param_z);
+    void finalize_json_output();
 };
 
 // *** Table-valued parameter struct used for SQLBindParameter, inheriting sqlsrv_param
@@ -1652,6 +1660,7 @@ struct sqlsrv_params_container
 
     sqlsrv_param*                   current_param;                  // Null by default - points to a sqlsrv_param object used for sending stream data
     bool                            advance_param = true;
+    SQLRETURN                       final_param_data = SQL_SUCCESS; // SQL_NO_DATA when streamed input completed with a zero-row count
 
     sqlsrv_params_container() { current_param = NULL; }
     ~sqlsrv_params_container() { params_meta_ae.clear(); clean_up_param_data(); }
@@ -1681,6 +1690,9 @@ struct sqlsrv_params_container
 
     void clean_up_param_data(_In_opt_ bool only_input = false);
     void finalize_output_parameters(_In_ bool throw_on_errors = true);
+    // A json output overflow suppresses publishing every output of the call, including raw sibling buffers.
+    bool json_output_overflowed() const;
+    bool has_json_output() const;
     void release_output_references();
     // The following functions are used to supply data to the server post execution
     bool get_next_parameter(_Inout_ sqlsrv_stmt* stmt);
@@ -1881,6 +1893,8 @@ struct field_meta_data {
 // *** statement constants ***
 // unknown column size used by core_sqlsrv_bind_param when the user doesn't supply a value
 const SQLULEN SQLSRV_UNKNOWN_SIZE = 0xffffffff;
+// Largest json output capacity in UTF-16 code units, keeping the terminated buffer within 2^31 - 1 bytes.
+const SQLULEN SQLSRV_JSON_OUTPUT_MAX_UNITS = 1073741822;
 const int SQLSRV_DEFAULT_SIZE = -1;     // size given for an output parameter that doesn't really need one (e.g., int)
 
 // uninitialized query timeout value
@@ -2194,6 +2208,8 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_STATEMENT_RETIRED,
     SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
     SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
+    SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID,
+    SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG,
     SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
     SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
 
