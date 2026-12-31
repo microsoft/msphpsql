@@ -3615,9 +3615,8 @@ void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval
     if (input_bytes > 0) {
         memcpy_s(ZSTR_VAL(staging), bytes, wide_input.get(), static_cast<size_t>(input_bytes));
     }
-    if (Z_TYPE(placeholder_z) == IS_STRING) {
-        zend_string_release(Z_STR(placeholder_z));
-    }
+    // Normally already released by release_data() after the previous execution; a no-op when undefined.
+    zval_ptr_dtor(&placeholder_z);
     ZVAL_STR(&placeholder_z, staging);
 
     buffer = ZSTR_VAL(staging);
