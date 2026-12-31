@@ -1387,13 +1387,22 @@ jobs:
       summaryFileLocation: '$(Build.SourcesDirectory)/coverage.xml'
 
   - script: |
-      curl -Os https://cli.codecov.io/latest/linux/codecov
-      chmod +x codecov
-      ./codecov upload-process \
+      set -euo pipefail
+      codecov_dir=$(mktemp -d .codecov.XXXXXX)
+      trap 'rm -rf -- "$codecov_dir"' EXIT
+      codecov="$codecov_dir/codecov"
+
+      curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        https://cli.codecov.io/v11.4.0/linux/codecov --output "$codecov"
+      # SHA-256 from the official v11.4.0 codecovcli_linux release asset.
+      codecov_sha256='d52b21992a19872bc3fb3f2561eb90957a79fe33580e8467b53a48838e5c87e1' # DevSkim: ignore DS173237
+      printf '%s  %s\n' "$codecov_sha256" "$codecov" | sha256sum -c -
+      chmod +x "$codecov"
+      "$codecov" upload-process \
         --fail-on-error \
         --disable-search \
         --git-service github \
-        -t $(codecov_token) \
+        -t "$CODECOV_TOKEN" \
         -n "merged" \
         -f coverage.xml
     displayName: 'Upload coverage to Codecov'
