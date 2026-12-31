@@ -502,6 +502,10 @@ ss_error SS_ERRORS[] = {
         SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
         { IMSSP, (SQLCHAR*) "Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.", -141, false }
     },
+    {
+        SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
+        { IMSSP, (SQLCHAR*) "Metadata for column %2!d! of Table-Valued Param %1!d! is unavailable. The server catalog does not describe its type.", -137, true }
+    },
     // terminate the list of errors/warnings
     { UINT_MAX, {} }
 };

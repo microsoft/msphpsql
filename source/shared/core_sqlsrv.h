@@ -1612,11 +1612,13 @@ struct sqlsrv_param_tvp : public sqlsrv_param
     sqlsrv_param_tvp*   parent_tvp;     // For a TVP column to reference to the table-valued parameter. NULL if this is the TVP itself.
     int                 num_rows;       // The total number of rows
     int                 current_row;    // A counter to keep track of which row is to be processed
+    zval                type_name_z;    // The UTF-16 table type name for SQL_CA_SS_TYPE_NAME. Undefined for a TVP column.
 
     sqlsrv_param_tvp(_In_ SQLUSMALLINT param_num, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type, _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, _In_ sqlsrv_param_tvp* tvp) :
         sqlsrv_param(param_num, SQL_PARAM_INPUT, enc, sql_type, col_size, dec_digits), num_rows(0), current_row(0), parent_tvp(tvp)
     {
         ZVAL_UNDEF(&placeholder_z);
+        ZVAL_UNDEF(&type_name_z);
     }
     virtual ~sqlsrv_param_tvp() { sqlsrv_param_tvp::release_data(); }
     virtual void release_data();
@@ -2193,6 +2195,7 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_CONNECTION_UNAVAILABLE,
     SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
     SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
+    SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
 
     // Driver specific error codes starts from here.
     SQLSRV_ERROR_DRIVER_SPECIFIC = 1000,
