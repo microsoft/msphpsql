@@ -742,6 +742,7 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     stmt->result_traversal_failed = false;
     stmt->params_container.current_param = nullptr;
     stmt->params_container.advance_param = true;
+    stmt->params_container.final_param_data = SQL_SUCCESS;
 
     // close the stream to release the resource
     close_active_stream( stmt );
@@ -784,8 +785,8 @@ SQLRETURN core_sqlsrv_execute( _Inout_ sqlsrv_stmt* stmt, _In_reads_bytes_(sql_l
     // if all the data has been sent and no data was returned then finalize the output parameters
     if( !stmt->data_pending && ( r == SQL_NO_DATA || !core_sqlsrv_has_any_result( stmt ))) {
         // ODBC returns SQL_NO_DATA for a zero-row DML count, which further results can follow, so json
-        // outputs then wait for the final drain; after streamed input, only a missing count proves completion.
-        if( !stmt->params_container.has_json_output() || ( r != SQL_NO_DATA && ( r != SQL_NEED_DATA || stmt->row_count < 0 ))) {
+        // outputs then wait for the final drain; after streamed input, the last SQLParamData reports it.
+        if( !stmt->params_container.has_json_output() || ( r != SQL_NO_DATA && ( r != SQL_NEED_DATA || stmt->params_container.final_param_data != SQL_NO_DATA ))) {
             stmt->params_container.finalize_output_parameters();
         }
     }
@@ -1506,9 +1507,9 @@ bool core_sqlsrv_send_stream_packet( _Inout_ sqlsrv_stmt* stmt, _In_opt_ bool ge
             stmt->data_pending = false;
             // All resources parameters are sent, so it's time to clean up
             stmt->params_container.clean_up_param_data(true);
-            // As in core_sqlsrv_execute, json outputs need proof that no zero-row count is pending.
+            // As in core_sqlsrv_execute, json outputs wait when the last SQLParamData reported a zero-row count.
             if (!get_all && !core_sqlsrv_has_any_result(stmt) &&
-                (stmt->row_count < 0 || !stmt->params_container.has_json_output())) {
+                (stmt->params_container.final_param_data != SQL_NO_DATA || !stmt->params_container.has_json_output())) {
                 stmt->params_container.finalize_output_parameters();
             }
         }
@@ -4701,6 +4702,7 @@ bool sqlsrv_params_container::get_next_parameter(_Inout_ sqlsrv_stmt* stmt)
     if (SQL_SUCCEEDED(r) || r == SQL_NO_DATA) {
         // Done now, reset current_param
         current_param = NULL;
+        final_param_data = r;
         return false;
     } else if (r == SQL_NEED_DATA) {
         if (param != NULL) {

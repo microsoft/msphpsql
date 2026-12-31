@@ -1661,6 +1661,7 @@ struct sqlsrv_params_container
 
     sqlsrv_param*                   current_param;                  // Null by default - points to a sqlsrv_param object used for sending stream data
     bool                            advance_param = true;
+    SQLRETURN                       final_param_data = SQL_SUCCESS; // SQL_NO_DATA when streamed input completed with a zero-row count
 
     sqlsrv_params_container() { current_param = NULL; }
     ~sqlsrv_params_container() { params_meta_ae.clear(); clean_up_param_data(); }
