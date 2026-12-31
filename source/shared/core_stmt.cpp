@@ -20,6 +20,7 @@
 #include "core_sqlsrv.h"
 #include "zend_exceptions.h"
 
+#include <algorithm>
 #include <sstream>
 #include <vector>
 
@@ -2951,13 +2952,20 @@ void sqlsrv_param::bind_param(_Inout_ sqlsrv_stmt* stmt)
         stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
         throw core::CoreException();
     }
-    std::unique_ptr<sqlsrv_native_binding> owner(new sqlsrv_native_binding(strlen_or_indptr));
-    if (!token && buffer != nullptr) {
-        size_t capacity = buffer_length == SQL_NTS ? buffer_capacity : static_cast<size_t>(buffer_length);
-        CHECK_CUSTOM_ERROR(capacity > SIZE_MAX - sizeof(SQLWCHAR), stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
-            throw core::CoreException();
+    const bool copy_buffer = !token && buffer != nullptr;
+    size_t capacity = copy_buffer ? (buffer_length == SQL_NTS ? buffer_capacity : static_cast<size_t>(buffer_length)) : 0;
+    CHECK_CUSTOM_ERROR(capacity > SIZE_MAX - sizeof(SQLWCHAR), stmt, SQLSRV_ERROR_INVALID_PARAMETER_BUFFER) {
+        throw core::CoreException();
+    }
+    std::unique_ptr<sqlsrv_native_binding> owner;
+    try {
+        owner.reset(new sqlsrv_native_binding(strlen_or_indptr));
+        if (copy_buffer) {
+            owner->bytes.resize(capacity + sizeof(SQLWCHAR), 0);
         }
-        owner->bytes.resize(capacity + sizeof(SQLWCHAR), 0);
+    }
+    catch (const std::bad_alloc&) {
+        THROW_CORE_ERROR(stmt, SQLSRV_ERROR_PARAM_BUFFER_ALLOC, param_pos + 1, NULL);
     }
     detach_binding();
     binding = owner.get();
@@ -3311,16 +3319,36 @@ void sqlsrv_param_inout::process_string_param(_Inout_ sqlsrv_stmt* stmt, _Inout_
 
 void sqlsrv_param_inout::record_delivered_output()
 {
-    if (binding != nullptr) {
-        delivered_bytes = binding->bytes;
-        delivered_indicator = binding->indicator;
+    if (binding == nullptr) {
+        return;
+    }
+    delivered_indicator = binding->indicator;
+    delivered_snapshot = false;
+    try {
+        if (is_json_output()) {
+            // Only snapshot the delivered value, not unused JSON capacity.
+            size_t count = delivered_indicator > 0 ? static_cast<size_t>(delivered_indicator) : 0;
+            delivered_bytes.assign(binding->bytes.begin(), binding->bytes.begin() + count);
+        } else {
+            delivered_bytes = binding->bytes;
+        }
+        delivered_snapshot = true;
+    }
+    catch (const std::bad_alloc&) {
+        THROW_CORE_ERROR(stmt, SQLSRV_ERROR_PARAM_BUFFER_ALLOC, param_pos + 1, NULL);
     }
 }
 
 bool sqlsrv_param_inout::output_unchanged_since_delivery() const
 {
-    return output_finalized && binding != nullptr && delivered_indicator == binding->indicator
-        && delivered_bytes == binding->bytes;
+    if (!output_finalized || binding == nullptr || !delivered_snapshot || delivered_indicator != binding->indicator) {
+        return false;
+    }
+    if (is_json_output()) {
+        return delivered_bytes.size() <= binding->bytes.size()
+            && std::equal(delivered_bytes.begin(), delivered_bytes.end(), binding->bytes.begin());
+    }
+    return delivered_bytes == binding->bytes;
 }
 
 void sqlsrv_param_inout::preserve_output_buffer()
@@ -3612,6 +3640,16 @@ void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval
     }
 
     size_t bytes = static_cast<size_t>(capacity + 1) * sizeof(SQLWCHAR);
+    // Huge Zend allocations consume page-rounded space outside the current heap chunks.
+    size_t allocation = ZEND_MM_ALIGNED_SIZE(_ZSTR_STRUCT_SIZE(bytes));
+    bool huge = allocation > ZEND_MM_MAX_LARGE_SIZE;
+    size_t needed = huge ? ((allocation + ZEND_MM_PAGE_SIZE - 1) & ~(static_cast<size_t>(ZEND_MM_PAGE_SIZE) - 1)) : allocation;
+    size_t used = zend_memory_usage(huge);
+    zend_long limit = PG(memory_limit);
+    CHECK_CUSTOM_ERROR(limit > 0 && (needed > static_cast<size_t>(limit) || used > static_cast<size_t>(limit) - needed),
+        stmt, SQLSRV_ERROR_PARAM_BUFFER_ALLOC, param_pos + 1, NULL) {
+        throw core::CoreException();
+    }
     zend_string* staging = zend_string_alloc(bytes, 0);
     memset(ZSTR_VAL(staging), 0, bytes + 1);
     if (input_bytes > 0) {

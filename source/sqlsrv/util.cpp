@@ -507,6 +507,10 @@ ss_error SS_ERRORS[] = {
         { IMSSP, (SQLCHAR*) "The value of input/output json parameter %1!d! is longer than its size in UTF-16 code units.", -139, true }
     },
     {
+        SQLSRV_ERROR_PARAM_BUFFER_ALLOC,
+        { IMSSP, (SQLCHAR*) "Memory for the buffer of parameter %1!d! could not be allocated.", -140, true }
+    },
+    {
         SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
         { IMSSP, (SQLCHAR*) "Invalid value for JsonResultMode. Use SQLSRV_JSON_RESULT_TEXT, SQLSRV_JSON_RESULT_ARRAY or SQLSRV_JSON_RESULT_OBJECT.", -141, false }
     },

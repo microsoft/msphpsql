@@ -1800,7 +1800,7 @@ int pdo_sqlsrv_stmt_param_hook( _Inout_ pdo_stmt_t *stmt,
 
                     sqlsrv_string_declaration* declaration = metadata == NULL ? NULL : &metadata->declaration;
                     bool json_output = direction != SQL_PARAM_INPUT && declaration != NULL && declaration->sql_type == SQL_SS_JSON;
-                    if (json_output && (php_out_type != SQLSRV_PHPTYPE_STRING || column_size > 4000)) {
+                    if (json_output && (php_out_type != SQLSRV_PHPTYPE_STRING || column_size > SQLSRV_JSON_OUTPUT_MAX_UNITS)) {
                         THROW_PDO_ERROR(driver_stmt, SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID, param->paramno + 1, NULL);
                     }
                     zval* value = &param->parameter;

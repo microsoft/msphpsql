@@ -1567,11 +1567,12 @@ struct sqlsrv_param_inout : public sqlsrv_param
     bool           output_finalized; // The PHP value already holds the converted output, so raw buffers must not overwrite it
     std::vector<unsigned char> delivered_bytes; // Native buffer as it was when the output was last delivered
     SQLLEN         delivered_indicator;
+    bool           delivered_snapshot;
 
     sqlsrv_param_inout(_In_ SQLUSMALLINT param_num, _In_ SQLSMALLINT dir, _In_ SQLSRV_ENCODING enc, _In_ SQLSMALLINT sql_type,
                        _In_ SQLULEN col_size, _In_ SQLSMALLINT dec_digits, SQLSRV_PHPTYPE php_out_type) :
         sqlsrv_param(param_num, dir, enc, sql_type, col_size, dec_digits),
-        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false), delivered_indicator(0)
+        php_out_type(php_out_type), was_bool(false), stmt(NULL), output_finalized(false), delivered_indicator(0), delivered_snapshot(false)
     {
         ZVAL_UNDEF(&output_reference);
     }
@@ -1893,8 +1894,13 @@ struct field_meta_data {
 // *** statement constants ***
 // unknown column size used by core_sqlsrv_bind_param when the user doesn't supply a value
 const SQLULEN SQLSRV_UNKNOWN_SIZE = 0xffffffff;
-// Largest json output capacity in UTF-16 code units, keeping the terminated buffer within 2^31 - 1 bytes.
+const SQLULEN SQLSRV_JSON_INLINE_MAX_UNITS = 4000;
+#if SIZEOF_ZEND_LONG == 8
+// Keep the terminated buffer within 2^31 - 1 bytes.
 const SQLULEN SQLSRV_JSON_OUTPUT_MAX_UNITS = 1073741822;
+#else
+const SQLULEN SQLSRV_JSON_OUTPUT_MAX_UNITS = SQLSRV_JSON_INLINE_MAX_UNITS;
+#endif
 const int SQLSRV_DEFAULT_SIZE = -1;     // size given for an output parameter that doesn't really need one (e.g., int)
 
 // uninitialized query timeout value
@@ -2210,6 +2216,7 @@ enum SQLSRV_ERROR_CODES {
     SQLSRV_ERROR_JSON_INPUT_PARAM_ONLY,
     SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID,
     SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG,
+    SQLSRV_ERROR_PARAM_BUFFER_ALLOC,
     SQLSRV_ERROR_INVALID_JSON_RESULT_MODE,
     SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
 
