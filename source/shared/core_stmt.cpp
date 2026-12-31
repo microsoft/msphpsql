@@ -3575,16 +3575,12 @@ void sqlsrv_param_inout::finalize_output_string()
     value_z = NULL;
 }
 
-SQLSRV_ENCODING sqlsrv_param_inout::json_encoding() const
-{
-    // json text is Unicode; binary-encoded PHP strings carry its UTF-8 form.
-    return encoding == SQLSRV_ENCODING_SYSTEM ? SQLSRV_ENCODING_SYSTEM : SQLSRV_ENCODING_UTF8;
-}
-
 #pragma warning(push)
 #pragma warning(disable: 4458) // declaration of 'stmt' hides class member - this->stmt is already assigned
 void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval* param_z)
 {
+    // json text is Unicode; binary-encoded PHP strings carry its UTF-8 form.
+    encoding = (encoding == SQLSRV_ENCODING_SYSTEM) ? SQLSRV_ENCODING_SYSTEM : SQLSRV_ENCODING_UTF8;
     param_php_type = IS_STRING;
     c_data_type = SQL_C_WCHAR;
     SQLULEN capacity = column_size;
@@ -3597,7 +3593,7 @@ void sqlsrv_param_inout::process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval
             throw core::CoreException();
         }
         unsigned int units = 0;
-        wide_input = utf16_string_from_mbcs_string(json_encoding(), Z_STRVAL_P(param_z),
+        wide_input = utf16_string_from_mbcs_string(encoding, Z_STRVAL_P(param_z),
             static_cast<unsigned int>(Z_STRLEN_P(param_z)), &units, true);
         CHECK_CUSTOM_ERROR(wide_input == 0, stmt, SQLSRV_ERROR_INPUT_PARAM_ENCODING_TRANSLATE, param_pos + 1, get_last_error_message(), NULL) {
             throw core::CoreException();
@@ -3652,7 +3648,7 @@ void sqlsrv_param_inout::finalize_json_output()
     SQLLEN converted_len = 0;
     if (indicator > 0) {
         const SQLWCHAR* wide = reinterpret_cast<const SQLWCHAR*>(binding->bytes.data());
-        bool result = convert_string_from_utf16(json_encoding(), wide, static_cast<SQLINTEGER>(indicator / sizeof(SQLWCHAR)),
+        bool result = convert_string_from_utf16(encoding, wide, static_cast<SQLINTEGER>(indicator / sizeof(SQLWCHAR)),
             &converted, converted_len);
         CHECK_CUSTOM_ERROR(!result, stmt, SQLSRV_ERROR_OUTPUT_PARAM_ENCODING_TRANSLATE, get_last_error_message(), NULL) {
             throw core::CoreException();

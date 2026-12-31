@@ -1605,7 +1605,6 @@ struct sqlsrv_param_inout : public sqlsrv_param
     bool json_output_overflowed() const;
     void process_json_param(_Inout_ sqlsrv_stmt* stmt, _In_ zval* param_z);
     void finalize_json_output();
-    SQLSRV_ENCODING json_encoding() const;
 };
 
 // *** Table-valued parameter struct used for SQLBindParameter, inheriting sqlsrv_param
