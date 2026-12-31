@@ -529,6 +529,14 @@ pdo_error PDO_ERRORS[] = {
         SQLSRV_ERROR_TVP_COLUMN_METADATA_MISSING,
         { IMSSP, (SQLCHAR*) "Metadata for column %2!d! of Table-Valued Param %1!d! is unavailable. The server catalog does not describe its type.", -116, true }
     },
+    {
+        SQLSRV_ERROR_JSON_OUTPUT_PARAM_INVALID,
+        { IMSSP, (SQLCHAR*) "Output json parameter %1!d! requires a string PHP type and a size in UTF-16 code units.", -117, true }
+    },
+    {
+        SQLSRV_ERROR_JSON_INOUT_VALUE_TOO_LONG,
+        { IMSSP, (SQLCHAR*) "The value of input/output json parameter %1!d! is longer than its size in UTF-16 code units.", -118, true }
+    },
 
     { UINT_MAX, {} }
 };
